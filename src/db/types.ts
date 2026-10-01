@@ -34,3 +34,23 @@ export type LastSyncRow = {
   key: string
   value: string
 }
+
+export type TaskCollaboratorRow = {
+  task_id: string
+  user_id: string
+  added_at: string
+}
+
+export type CollabRequestStatus = 'pending' | 'accepted' | 'rejected' | 'cancelled'
+
+export type CollabRequestRow = {
+  id: string
+  from_uid: string
+  to_uid: string
+  to_email: string
+  task_id: string
+  task_title: string
+  task_date: string | null
+  status: CollabRequestStatus
+  created_at: string
+}

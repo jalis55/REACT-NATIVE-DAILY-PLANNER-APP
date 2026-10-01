@@ -1,5 +1,5 @@
 import * as SQLite from 'expo-sqlite'
-import type { TaskRow, SyncQueueRow, LastSyncRow, SyncOp } from './types'
+import type { TaskRow, SyncQueueRow, LastSyncRow, SyncOp, CollabRequestRow } from './types'
 
 const DB_NAME = 'taskcollab.db'
 const SCHEMA_VERSION = 3
@@ -244,4 +244,66 @@ export function getPendingOpsCount(): number {
 export function clearAllQueueForTask(taskId: string): void {
   const db = getDb()
   db.runSync('DELETE FROM sync_queue WHERE task_id = ?', [taskId])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: collaboration rows (local mirrors, kept fresh via realtime)
+// ---------------------------------------------------------------------------
+
+export function upsertTaskCollaborator(taskId: string, userId: string, addedAt: string): void {
+  const db = getDb()
+  db.runSync(
+    `INSERT INTO task_collaborators (task_id, user_id, added_at) VALUES (?, ?, ?)
+     ON CONFLICT(task_id, user_id) DO UPDATE SET added_at = excluded.added_at`,
+    [taskId, userId, addedAt],
+  )
+}
+
+export function removeTaskCollaborator(taskId: string, userId: string): void {
+  const db = getDb()
+  db.runSync('DELETE FROM task_collaborators WHERE task_id = ? AND user_id = ?', [taskId, userId])
+}
+
+export function upsertCollabRequest(row: CollabRequestRow): void {
+  const db = getDb()
+  db.runSync(
+    `INSERT INTO collab_requests (id, from_uid, to_uid, to_email, task_id, task_title, task_date, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       from_uid = excluded.from_uid,
+       to_uid = excluded.to_uid,
+       to_email = excluded.to_email,
+       task_id = excluded.task_id,
+       task_title = excluded.task_title,
+       task_date = excluded.task_date,
+       status = excluded.status,
+       created_at = excluded.created_at`,
+    [
+      row.id,
+      row.from_uid,
+      row.to_uid,
+      row.to_email,
+      row.task_id,
+      row.task_title,
+      row.task_date,
+      row.status,
+      row.created_at,
+    ],
+  )
+}
+
+export function removeCollabRequest(id: string): void {
+  const db = getDb()
+  db.runSync('DELETE FROM collab_requests WHERE id = ?', [id])
+}
+
+/**
+ * Hard-remove a task that no longer exists server-side, plus its local
+ * relations. Used for realtime DELETE events (owner hard-delete cascades).
+ */
+export function removeTaskCascade(id: string): void {
+  const db = getDb()
+  db.runSync('DELETE FROM tasks WHERE id = ?', [id])
+  db.runSync('DELETE FROM task_collaborators WHERE task_id = ?', [id])
+  db.runSync('DELETE FROM collab_requests WHERE task_id = ?', [id])
 }
