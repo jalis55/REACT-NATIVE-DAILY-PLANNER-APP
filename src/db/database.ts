@@ -1,5 +1,12 @@
 import * as SQLite from 'expo-sqlite'
-import type { TaskRow, SyncQueueRow, LastSyncRow, SyncOp, CollabRequestRow } from './types'
+import type {
+  TaskRow,
+  SyncQueueRow,
+  LastSyncRow,
+  SyncOp,
+  CollabRequestRow,
+  CollabRequestStatus,
+} from './types'
 
 const DB_NAME = 'taskcollab.db'
 const SCHEMA_VERSION = 3
@@ -306,4 +313,31 @@ export function removeTaskCascade(id: string): void {
   db.runSync('DELETE FROM tasks WHERE id = ?', [id])
   db.runSync('DELETE FROM task_collaborators WHERE task_id = ?', [id])
   db.runSync('DELETE FROM collab_requests WHERE task_id = ?', [id])
+}
+
+/** Incoming requests for the Inbox — newest first (matches the server query). */
+export function getIncomingCollabRequests(
+  toUid: string,
+  status: CollabRequestStatus,
+): CollabRequestRow[] {
+  const db = getDb()
+  return db.getAllSync<CollabRequestRow>(
+    'SELECT * FROM collab_requests WHERE to_uid = ? AND status = ? ORDER BY created_at DESC, rowid DESC',
+    [toUid, status],
+  )
+}
+
+/** Badge count — incoming pending requests only. */
+export function getPendingIncomingCount(toUid: string): number {
+  const db = getDb()
+  const row = db.getFirstSync<{ count: number }>(
+    "SELECT COUNT(*) AS count FROM collab_requests WHERE to_uid = ? AND status = 'pending'",
+    [toUid],
+  )
+  return row?.count ?? 0
+}
+
+export function updateCollabRequestStatus(id: string, status: CollabRequestStatus): void {
+  const db = getDb()
+  db.runSync('UPDATE collab_requests SET status = ? WHERE id = ?', [status, id])
 }

@@ -8,6 +8,7 @@ import { TasksProvider } from './src/store/TasksContext'
 import RootNavigator from './src/navigation/RootNavigator'
 import { useAuthStore } from './src/store/authStore'
 import { useSyncStore } from './src/store/syncStore'
+import { useCollabStore } from './src/store/collabStore'
 import { getDb } from './src/db/database'
 import * as syncQueue from './src/db/syncQueue'
 import { syncAll } from './src/services/syncService'
@@ -95,6 +96,7 @@ function AppSync({ user }: { user: import('@supabase/supabase-js').User | null }
     if (user) {
       realtimeService.subscribe(user.id)
       realtimeSubscribed.current = true
+      useCollabStore.getState().refreshPendingCount()
       void runSync()
     }
 

@@ -1,6 +1,7 @@
 export type RootTabParamList = {
   Today: undefined
   Calendar: undefined
+  Inbox: undefined
   Settings: undefined
 }
 

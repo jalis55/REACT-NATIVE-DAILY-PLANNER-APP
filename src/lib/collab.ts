@@ -56,6 +56,52 @@ export function isRequestAlreadySent(error: unknown): boolean {
   return code === '23505' || /duplicate key value/i.test(message)
 }
 
+/** Spec query: incoming pending requests, newest first. */
+export async function fetchIncomingRequests(toUid: string) {
+  const { data, error } = await supabase
+    .from('collab_requests')
+    .select('id, from_uid, to_uid, to_email, task_id, task_title, task_date, status, created_at')
+    .eq('to_uid', toUid)
+    .eq('status', 'pending')
+    .order('created_at', { ascending: false })
+  if (error) throw error
+  return (data ?? []) as {
+    id: string
+    from_uid: string
+    to_uid: string
+    to_email: string
+    task_id: string
+    task_title: string | null
+    task_date: string | null
+    status: string
+    created_at: string
+  }[]
+}
+
+/** Accept → 'accepted' (server trigger inserts the collaborator row). */
+export async function acceptCollabRequest(id: string): Promise<void> {
+  const { error } = await supabase.from('collab_requests').update({ status: 'accepted' }).eq('id', id)
+  if (error) throw error
+}
+
+/** Reject → 'rejected'. RLS only allows the receiver to set these two values. */
+export async function rejectCollabRequest(id: string): Promise<void> {
+  const { error } = await supabase.from('collab_requests').update({ status: 'rejected' }).eq('id', id)
+  if (error) throw error
+}
+
+/** Resolve sender display names for the Inbox (rows denormalize only to_uid's email). */
+export async function fetchSenderNames(fromUids: string[]): Promise<Record<string, string>> {
+  const unique = [...new Set(fromUids)]
+  if (unique.length === 0) return {}
+  const { data, error } = await supabase.from('profiles').select('id, name, email').in('id', unique)
+  if (error) throw error
+  const names: Record<string, string> = {}
+  for (const row of (data ?? []) as ProfileSearchResult[]) {
+    names[row.id] = row.name || row.email || 'Someone'
+  }
+  return names
+}
 /** Insert a pending share request. RLS independently enforces sender + status. */
 export async function sendCollabRequest(input: SendRequestInput): Promise<void> {
   const { error } = await supabase.from('collab_requests').insert({

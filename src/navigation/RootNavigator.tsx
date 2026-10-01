@@ -10,10 +10,12 @@ import { Ionicons } from '@expo/vector-icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import TodayScreen from '../screens/TodayScreen'
 import CalendarScreen from '../screens/CalendarScreen'
+import InboxScreen from '../screens/InboxScreen'
 import SettingsScreen from '../screens/SettingsScreen'
 import TaskDetailScreen from '../screens/TaskDetailScreen'
 import SearchUsersScreen from '../screens/SearchUsersScreen'
 import type { RootTabParamList, MainStackParamList } from './types'
+import { useCollabStore } from '../store/collabStore'
 import { colors } from '../theme'
 
 type IconName = ComponentProps<typeof Ionicons>['name']
@@ -22,10 +24,12 @@ const TABS: Record<string, { label: string; icon: IconName; iconOutline: IconNam
   Today: { label: 'Tasks', icon: 'document-text', iconOutline: 'document-text-outline' },
   Calendar: { label: 'Calendar', icon: 'calendar', iconOutline: 'calendar-outline' },
   Settings: { label: 'Settings', icon: 'settings', iconOutline: 'settings-outline' },
+  Inbox: { label: 'Inbox', icon: 'mail', iconOutline: 'mail-outline' },
 }
 
 function TabBar({ state, navigation }: BottomTabBarProps) {
   const insets = useSafeAreaInsets()
+  const pendingCount = useCollabStore((s) => s.pendingCount)
 
   return (
     <View style={[styles.bar, { paddingBottom: Math.max(insets.bottom, 8) }]}>
@@ -46,6 +50,13 @@ function TabBar({ state, navigation }: BottomTabBarProps) {
                 size={20}
                 color={focused ? colors.brandStrong : colors.muted}
               />
+              {route.name === 'Inbox' && pendingCount > 0 && (
+                <View style={styles.badge}>
+                  <Text style={styles.badgeText}>
+                    {pendingCount > 99 ? '99+' : String(pendingCount)}
+                  </Text>
+                </View>
+              )}
             </View>
             <Text style={[styles.label, focused && styles.labelOn]}>{meta.label}</Text>
           </Pressable>
@@ -66,6 +77,7 @@ function RootTabs() {
     >
       <Tab.Screen name="Today" component={TodayScreen} />
       <Tab.Screen name="Calendar" component={CalendarScreen} />
+      <Tab.Screen name="Inbox" component={InboxScreen} />
       <Tab.Screen name="Settings" component={SettingsScreen} />
     </Tab.Navigator>
   )
@@ -107,4 +119,17 @@ const styles = StyleSheet.create({
   iconWrapOn: { backgroundColor: colors.brandSoft },
   label: { fontSize: 11, fontWeight: '600', color: colors.muted },
   labelOn: { color: colors.brandStrong },
+  badge: {
+    position: 'absolute',
+    top: -4,
+    right: 6,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: colors.danger,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+  },
+  badgeText: { fontSize: 10, fontWeight: '800', color: colors.surface },
 })

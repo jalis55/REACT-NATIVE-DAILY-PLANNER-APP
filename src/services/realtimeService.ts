@@ -11,8 +11,10 @@ import {
 } from '../db/database'
 import type { TaskRow, CollabRequestRow } from '../db/types'
 import { useTaskRefreshStore } from '../store/taskRefreshStore'
+import { useCollabStore } from '../store/collabStore'
 
 let channel: RealtimeChannel | null = null
+let inboxChannel: RealtimeChannel | null = null
 
 type TaskPayload = {
   id: string
@@ -64,6 +66,26 @@ export function subscribe(userId: string): RealtimeChannel | null {
       console.log('[RealtimeService] Subscription status:', status)
     })
 
+  // Step 3.5: spec-literal subscription filtered on to_uid=me. Idempotent
+  // with the 'collab' channel above (applyRemoteRequest upserts, so a
+  // duplicate delivery is harmless); kept so the Inbox intent is explicit
+  // even if the global channel is ever narrowed.
+  inboxChannel = supabase
+    .channel('collab-inbox')
+    .on(
+      'postgres_changes' as const,
+      {
+        event: '*' as const,
+        schema: 'public',
+        table: 'collab_requests',
+        filter: `to_uid=eq.${userId}`,
+      },
+      (payload: RealtimePostgresChangesPayload<RequestPayload>) => applyRemoteRequest(payload),
+    )
+    .subscribe((status) => {
+      console.log('[RealtimeService] Inbox subscription status:', status)
+    })
+
   return channel
 }
 
@@ -71,6 +93,10 @@ export function unsubscribe(): void {
   if (channel) {
     supabase.removeChannel(channel)
     channel = null
+  }
+  if (inboxChannel) {
+    supabase.removeChannel(inboxChannel)
+    inboxChannel = null
   }
 }
 
@@ -201,6 +227,7 @@ function applyRemoteRequest(payload: RealtimePostgresChangesPayload<RequestPaylo
     if (!old || !old.id) return
     try {
       removeCollabRequest(old.id)
+      useCollabStore.getState().refreshPendingCount()
     } catch (err) {
       console.warn('RealtimeService: failed to remove collab request:', err)
     }
@@ -224,6 +251,7 @@ function applyRemoteRequest(payload: RealtimePostgresChangesPayload<RequestPaylo
       status: row.status ?? 'pending',
       created_at: row.created_at ?? new Date().toISOString(),
     })
+    useCollabStore.getState().refreshPendingCount()
   } catch (err) {
     console.warn('RealtimeService: failed to upsert collab request:', err)
   }
