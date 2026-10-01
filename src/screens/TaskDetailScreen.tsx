@@ -6,6 +6,7 @@ import { Ionicons } from '@expo/vector-icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as repository from '../db/repository'
 import { useAuthStore } from '../store/authStore'
+import { isReadOnly } from '../lib/isReadOnly'
 import type { Task } from '../types'
 import type { MainStackParamList } from '../navigation/types'
 import { colors, radius, spacing } from '../theme'
@@ -20,6 +21,11 @@ export default function TaskDetailScreen() {
   const [task, setTask] = useState<Task | null>(null)
   const [loaded, setLoaded] = useState(false)
 
+  // Same gating as TaskCard: static ✅/⬜, no edit/delete/alarm controls,
+  // 🔒 badge with the owner's name. UI-only — RLS enforces at the DB layer.
+  const meId = user?.id ?? ''
+  const readOnly = task ? isReadOnly(task, meId) : false
+
   useFocusEffect(
     useCallback(() => {
       // Offline-first: the task lives in the local DB.
@@ -28,7 +34,7 @@ export default function TaskDetailScreen() {
     }, [taskId]),
   )
 
-  const isOwner = !!task && !!user && task.owner_id === user.id
+  const isOwner = !!task && !!user && task.owner_id === user.id && !readOnly
 
   const openShare = () => {
     if (!task) return
@@ -73,6 +79,9 @@ export default function TaskDetailScreen() {
               </View>
 
               <View style={styles.metaRow}>
+                <Text style={styles.staticGlyph}>
+                  {readOnly ? (task.isCompleted ? '✅' : '⬜') : ''}
+                </Text>
                 <Ionicons
                   name={task.isCompleted ? 'checkmark-circle' : 'ellipse-outline'}
                   size={16}
@@ -148,6 +157,7 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: 24, fontWeight: 800, letterSpacing: -0.4, color: colors.ink },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  staticGlyph: { fontSize: 14 },
   metaText: { fontSize: 14, fontWeight: 600, color: colors.ink },
   ownerBadge: {
     flexDirection: 'row',

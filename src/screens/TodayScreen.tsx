@@ -1,5 +1,5 @@
-import { useState, useCallback } from 'react'
-import { RefreshControl, ScrollView, Share, StyleSheet, Text, View } from 'react-native'
+import { useState, useCallback, useMemo } from 'react'
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useFocusEffect, useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import Header from '../components/Header'
@@ -9,20 +9,31 @@ import TaskCard from '../components/TaskCard'
 import FAB from '../components/FAB'
 import AddTaskSheet from '../components/AddTaskSheet'
 import SyncBanner from '../components/SyncBanner'
+import { useAuthStore } from '../store/authStore'
 import { useTasks } from '../store/TasksContext'
 import { useSyncStore } from '../store/syncStore'
+import { isReadOnly } from '../lib/isReadOnly'
 import { syncAll } from '../services/syncService'
 import { colors, radius, spacing } from '../theme'
-import { formatDateLabel, formatTimeAmPm, todayKey } from '../utils/date'
+import { formatDateLabel, todayKey } from '../utils/date'
 import type { Task } from '../types'
 import type { MainStackParamList } from '../navigation/types'
 
 export default function TodayScreen() {
   const { selectedDate, tasks, addTask, updateTask, toggleTask, deleteTask, refresh } = useTasks()
   const { isSyncing, pendingOps, lastSyncAt } = useSyncStore()
+  const meId = useAuthStore((s) => s.user?.id ?? '')
   const navigation = useNavigation<NativeStackNavigationProp<MainStackParamList>>()
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editing, setEditing] = useState<Task | null>(null)
+  // Step 3.6: "Shared with me" filter chip (All / Mine / Shared).
+  const [filter, setFilter] = useState<'all' | 'mine' | 'shared'>('all')
+
+  const visibleTasks = useMemo(() => {
+    if (filter === 'mine') return tasks.filter((t) => t.owner_id === meId)
+    if (filter === 'shared') return tasks.filter((t) => t.owner_id !== meId)
+    return tasks
+  }, [tasks, filter, meId])
 
   useFocusEffect(
     useCallback(() => {
@@ -58,13 +69,11 @@ export default function TodayScreen() {
     closeSheet()
   }
 
-  const share = async (task: Task) => {
-    const text = task.time ? `${task.title} — ${formatTimeAmPm(task.time)}` : task.title
-    try {
-      await Share.share({ message: text })
-    } catch {
-      // dismissed
-    }
+  const share = (task: Task) => {
+    // Collaborators are read-only — sharing from their device is disabled
+    // (RLS would reject anything they tried anyway).
+    if (isReadOnly(task, meId)) return
+    navigation.navigate('SearchUsers', { taskId: task.id })
   }
 
   const openDetail = (task: Task) => {
@@ -102,20 +111,25 @@ export default function TodayScreen() {
           </Text>
         </View>
 
-        {tasks.length === 0 ? (
+        <FilterChips filter={filter} onChange={setFilter} />
+
+        {visibleTasks.length === 0 ? (
           <View style={styles.empty}>
             <Text style={styles.emptyText}>
-              Nothing planned yet. Add your first task with the + button.
+              {filter === 'shared'
+                ? 'No tasks shared with you for this day yet.'
+                : 'Nothing planned yet. Add your first task with the + button.'}
             </Text>
           </View>
         ) : (
           <View style={styles.list}>
-            {tasks.map((task, index) => (
+            {visibleTasks.map((task, index) => (
               <TaskCard
                 key={task.id}
                 task={task}
                 index={index}
                 editable={editable}
+                readOnly={isReadOnly(task, meId)}
                 onToggle={() => toggleTask(task.id)}
                 onEdit={() => openEdit(task)}
                 onDelete={() => deleteTask(task.id)}
@@ -141,6 +155,39 @@ export default function TodayScreen() {
   )
 }
 
+export function FilterChips({
+  filter,
+  onChange,
+}: {
+  filter: 'all' | 'mine' | 'shared'
+  onChange: (f: 'all' | 'mine' | 'shared') => void
+}) {
+  const chips: { key: 'all' | 'mine' | 'shared'; label: string }[] = [
+    { key: 'all', label: 'All' },
+    { key: 'mine', label: 'Mine' },
+    { key: 'shared', label: 'Shared with me' },
+  ]
+  return (
+    <View style={styles.chips}>
+      {chips.map((chip) => {
+        const active = filter === chip.key
+        return (
+          <Pressable
+            key={chip.key}
+            onPress={() => onChange(chip.key)}
+            style={[styles.chip, active && styles.chipActive]}
+            accessibilityRole="button"
+            accessibilityState={{ selected: active }}
+            accessibilityLabel={`Filter ${chip.label}`}
+          >
+            <Text style={[styles.chipText, active && styles.chipTextActive]}>{chip.label}</Text>
+          </Pressable>
+        )
+      })}
+    </View>
+  )
+}
+
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.app },
   content: { padding: spacing.lg, paddingBottom: 120, gap: spacing.md },
@@ -162,4 +209,18 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.xs,
   },
   pendingText: { fontSize: 12, fontWeight: 600, color: colors.inkSoft },
+  chips: { flexDirection: 'row', gap: spacing.sm },
+  chip: {
+    paddingHorizontal: spacing.md,
+    height: 34,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chipActive: { backgroundColor: colors.brandStrong, borderColor: colors.brandStrong },
+  chipText: { fontSize: 12, fontWeight: '700', color: colors.inkSoft },
+  chipTextActive: { color: colors.surface },
 })

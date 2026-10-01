@@ -55,8 +55,9 @@ function taskRowToTask(row: TaskRow): Task {
 }
 
 export function getTasksForDate(taskDate: string): Task[] {
-  const ownerId = getOwnerId()
-  const rows = getAllTasks(ownerId, taskDate)
+  // Own tasks AND tasks shared with me live in the local DB (Step 3.2 pull).
+  // No owner filter — shared rows have another user's owner_id.
+  const rows = getAllTasks(taskDate)
   return rows.map(taskRowToTask)
 }
 

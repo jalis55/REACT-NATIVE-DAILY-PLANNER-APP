@@ -135,11 +135,11 @@ function migrateV3(database: SQLite.SQLiteDatabase): void {
   `)
 }
 
-export function getAllTasks(ownerId: string, date: string): TaskRow[] {
+export function getAllTasks(date: string): TaskRow[] {
   const db = getDb()
   return db.getAllSync<TaskRow>(
-    'SELECT * FROM tasks WHERE owner_id = ? AND task_date = ? AND is_deleted = 0 ORDER BY task_time ASC, rowid ASC',
-    [ownerId, date],
+    'SELECT * FROM tasks WHERE task_date = ? AND is_deleted = 0 ORDER BY task_time ASC, rowid ASC',
+    [date],
   )
 }
 

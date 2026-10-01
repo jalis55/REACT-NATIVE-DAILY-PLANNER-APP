@@ -1,27 +1,43 @@
 import { useCallback, useMemo, useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
-import { useFocusEffect } from '@react-navigation/native'
+import { useFocusEffect, useNavigation } from '@react-navigation/native'
 import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs'
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import Header from '../components/Header'
 import SyncBanner from '../components/SyncBanner'
+import TaskCard from '../components/TaskCard'
+import { FilterChips } from './TodayScreen'
 import { useTasks } from '../store/TasksContext'
+import { useAuthStore } from '../store/authStore'
 import { syncAll } from '../services/syncService'
+import { isReadOnly } from '../lib/isReadOnly'
 import { colors, radius, spacing } from '../theme'
 import {
   dateKey,
   daysInMonth,
   firstWeekday,
+  formatDateLabel,
   formatMonthLabel,
   todayKey,
   weekdaysShort,
 } from '../utils/date'
-import type { RootTabParamList } from '../navigation/types'
+import type { MainStackParamList, RootTabParamList } from '../navigation/types'
 
 type Props = BottomTabScreenProps<RootTabParamList, 'Calendar'>
 
 export default function CalendarScreen({ navigation }: Props) {
-  const { selectedDate, setSelectedDate, refresh } = useTasks()
+  const { selectedDate, setSelectedDate, tasks, toggleTask, deleteTask, refresh } = useTasks()
+  const meId = useAuthStore((s) => s.user?.id ?? '')
+  const stackNav = useNavigation<NativeStackNavigationProp<MainStackParamList>>()
+  const [filter, setFilter] = useState<'all' | 'mine' | 'shared'>('all')
+
+  const visibleTasks = useMemo(() => {
+    const dayTasks = tasks.filter((t) => t.date === selectedDate)
+    if (filter === 'mine') return dayTasks.filter((t) => t.owner_id === meId)
+    if (filter === 'shared') return dayTasks.filter((t) => t.owner_id !== meId)
+    return dayTasks
+  }, [tasks, selectedDate, filter, meId])
 
   useFocusEffect(
     useCallback(() => {
@@ -75,6 +91,8 @@ export default function CalendarScreen({ navigation }: Props) {
           <Text style={styles.h2}>Pick a day</Text>
           <Text style={styles.sub}>Tap a date to open its task list.</Text>
         </View>
+
+        <FilterChips filter={filter} onChange={setFilter} />
 
         <View style={styles.card}>
           <View style={styles.head}>
@@ -144,6 +162,42 @@ export default function CalendarScreen({ navigation }: Props) {
                 </Pressable>
               )
             })}
+
+            <View style={styles.dayTasks}>
+              <Text style={styles.dayTasksTitle}>
+                {selectedDate === today ? 'Today' : formatDateLabel(selectedDate)}
+              </Text>
+              {visibleTasks.length === 0 ? (
+                <Text style={styles.dayTasksEmpty}>
+                  {filter === 'shared'
+                    ? 'No tasks shared with you for this day yet.'
+                    : 'No tasks for this day yet.'}
+                </Text>
+              ) : (
+                <View style={styles.dayTasksList}>
+                  {visibleTasks.map((task, index) => {
+                    const ro = isReadOnly(task, meId)
+                    return (
+                      <TaskCard
+                        key={task.id}
+                        task={task}
+                        index={index}
+                        editable={selectedDate >= today}
+                        readOnly={ro}
+                        onToggle={() => toggleTask(task.id)}
+                        onEdit={() => {}}
+                        onDelete={() => deleteTask(task.id)}
+                        onShare={() => {
+                          if (ro) return
+                          stackNav.navigate('SearchUsers', { taskId: task.id })
+                        }}
+                        onOpen={() => stackNav.navigate('TaskDetail', { taskId: task.id })}
+                      />
+                    )
+                  })}
+                </View>
+              )}
+            </View>
           </View>
         </View>
       </ScrollView>
@@ -212,6 +266,10 @@ const styles = StyleSheet.create({
   dayTextSelected: { color: '#FFFFFF' },
   dayTextToday: { color: colors.brandStrong },
   dayTextPast: { color: colors.muted },
+  dayTasks: { gap: spacing.sm },
+  dayTasksTitle: { fontSize: 16, fontWeight: '800', color: colors.ink },
+  dayTasksEmpty: { fontSize: 13, color: colors.inkSoft },
+  dayTasksList: { gap: spacing.md },
   todayDot: {
     position: 'absolute',
     bottom: 5,
