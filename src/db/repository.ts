@@ -1,0 +1,157 @@
+import { useAuthStore } from '../store/authStore'
+import {
+  getAllTasks,
+  getTaskById,
+  upsertTask,
+  softDeleteTask,
+  enqueueOp,
+  getLastSync,
+  setLastSync,
+  getPendingOpsCount,
+  getSyncedTasksSince,
+  getDb,
+} from '../db/database'
+import type { TaskRow } from '../db/types'
+import type { Task } from '../types'
+import { uuidv4 } from '../utils/uuid'
+
+export type NewTaskInput = {
+  title: string
+  taskDate: string
+  taskTime: string
+  isCompleted: boolean
+}
+
+export type TaskUpdate = Partial<{
+  title: string
+  taskTime: string
+  taskDate: string
+  status: 'pending' | 'completed'
+  isDeleted: boolean
+}>
+
+function nowISO(): string {
+  return new Date().toISOString()
+}
+
+function getOwnerId(): string {
+  const user = useAuthStore.getState().user
+  if (!user) throw new Error('No authenticated user')
+  return user.id
+}
+
+function taskRowToTask(row: TaskRow): Task {
+  return {
+    id: row.id,
+    title: row.title,
+    time: row.task_time,
+    isCompleted: row.status === 'completed',
+    createdAt: row.created_at,
+  }
+}
+
+export function getTasksForDate(taskDate: string): Task[] {
+  const ownerId = getOwnerId()
+  const rows = getAllTasks(ownerId, taskDate)
+  return rows.map(taskRowToTask)
+}
+
+export function getTask(taskId: string): Task | null {
+  const row = getTaskById(taskId)
+  return row ? taskRowToTask(row) : null
+}
+
+export function createTask(input: NewTaskInput): Task {
+  const ownerId = getOwnerId()
+  const now = nowISO()
+  const id = uuidv4()
+  const taskRow: TaskRow = {
+    id,
+    owner_id: ownerId,
+    title: input.title,
+    task_date: input.taskDate,
+    task_time: input.taskTime,
+    status: input.isCompleted ? 'completed' : 'pending',
+    is_deleted: 0,
+    updated_at: now,
+    created_at: now,
+  }
+  upsertTask(taskRow)
+
+  enqueueOp(id, 'create', {
+    id,
+    owner_id: ownerId,
+    title: input.title,
+    task_date: input.taskDate,
+    task_time: input.taskTime,
+    status: input.isCompleted ? 'completed' : 'pending',
+    updated_at: now,
+  })
+
+  return taskRowToTask(taskRow)
+}
+
+export function updateTask(taskId: string, patch: TaskUpdate): Task | null {
+  const ownerId = getOwnerId()
+  const existing = getTaskById(taskId)
+  if (!existing) return null
+
+  const now = nowISO()
+  const updatedRow: TaskRow = {
+    ...existing,
+    title: patch.title ?? existing.title,
+    task_time: patch.taskTime ?? existing.task_time,
+    task_date: patch.taskDate ?? existing.task_date,
+    status: patch.status ?? existing.status,
+    is_deleted: patch.isDeleted !== undefined ? (patch.isDeleted ? 1 : 0) : existing.is_deleted,
+    updated_at: now,
+  }
+  upsertTask(updatedRow)
+
+  enqueueOp(taskId, 'update', {
+    id: taskId,
+    owner_id: ownerId,
+    title: updatedRow.title,
+    task_date: updatedRow.task_date,
+    task_time: updatedRow.task_time,
+    status: updatedRow.status,
+    is_deleted: updatedRow.is_deleted,
+    updated_at: now,
+  })
+
+  return taskRowToTask(updatedRow)
+}
+
+export function deleteTask(taskId: string): void {
+  const ownerId = getOwnerId()
+  const now = nowISO()
+  softDeleteTask(taskId, ownerId, now)
+
+  enqueueOp(taskId, 'delete', {
+    id: taskId,
+    owner_id: ownerId,
+    is_deleted: 1,
+    updated_at: now,
+  })
+}
+
+export function getPendingOpsCountLocal(): number {
+  return getPendingOpsCount()
+}
+
+export function getLastSyncTime(): string {
+  return getLastSync()
+}
+
+export function setLastSyncTime(ts: string): void {
+  setLastSync(ts)
+}
+
+export function getLocalChangedSince(ts: string): TaskRow[] {
+  return getSyncedTasksSince(ts)
+}
+
+export function clearQueueForTask(taskId: string): void {
+  const db = getDb()
+  db.runSync('DELETE FROM sync_queue WHERE task_id = ?', [taskId])
+}
