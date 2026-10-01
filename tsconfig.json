@@ -2,5 +2,8 @@
   "extends": "expo/tsconfig.base",
   "compilerOptions": {
     "strict": true
-  }
+  },
+  // Supabase Edge Functions run on Deno (npm: / Deno globals) — not part of
+  // the Expo app typecheck.
+  "exclude": ["supabase/functions"]
 }
