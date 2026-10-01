@@ -2,7 +2,7 @@ import * as SQLite from 'expo-sqlite'
 import type { TaskRow, SyncQueueRow, LastSyncRow, SyncOp } from './types'
 
 const DB_NAME = 'taskcollab.db'
-const SCHEMA_VERSION = 2
+const SCHEMA_VERSION = 3
 
 let db: SQLite.SQLiteDatabase | null = null
 
@@ -22,6 +22,20 @@ type ColumnInfo = { name: string; type: string; notnull: number; dflt_value: unk
 
 function getTableColumns(database: SQLite.SQLiteDatabase, tableName: string): ColumnInfo[] {
   return database.getAllSync<ColumnInfo>(`PRAGMA table_info(${tableName})`)
+}
+
+/** SQLite has no ADD COLUMN IF NOT EXISTS — check the pragma first. */
+function ensureColumn(
+  database: SQLite.SQLiteDatabase,
+  tableName: string,
+  columnName: string,
+  ddl: string,
+): void {
+  const cols = getTableColumns(database, tableName)
+  if (!cols.some((c) => c.name === columnName)) {
+    console.log(`[database] Migration: adding ${tableName}.${columnName}`)
+    database.execSync(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${ddl}`)
+  }
 }
 
 export function initDb(database: SQLite.SQLiteDatabase): void {
@@ -72,7 +86,45 @@ export function initDb(database: SQLite.SQLiteDatabase): void {
     );
 
     INSERT OR IGNORE INTO last_sync (key, value) VALUES ('last_sync_at', '1970-01-01T00:00:00.000Z');
-    INSERT OR IGNORE INTO last_sync (key, value) VALUES ('schema_version', '${SCHEMA_VERSION}');
+    INSERT INTO last_sync (key, value) VALUES ('schema_version', '${SCHEMA_VERSION}')
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+  `)
+
+  migrateV3(database)
+}
+
+/**
+ * Phase 3 (schema version 3): collaboration tables + shared-task columns.
+ * Additive migration only — NEVER reset/drop user data.
+ */
+function migrateV3(database: SQLite.SQLiteDatabase): void {
+  ensureColumn(database, 'tasks', 'is_shared', 'INTEGER NOT NULL DEFAULT 0')
+  ensureColumn(database, 'tasks', 'owner_name', 'TEXT')
+
+  database.execSync(`
+    CREATE TABLE IF NOT EXISTS task_collaborators (
+      task_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      added_at TEXT NOT NULL,
+      PRIMARY KEY (task_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS collab_requests (
+      id TEXT PRIMARY KEY NOT NULL,
+      from_uid TEXT NOT NULL,
+      to_uid TEXT NOT NULL,
+      to_email TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      task_title TEXT NOT NULL,
+      task_date TEXT,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'rejected', 'cancelled')),
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_task_collaborators_user_id ON task_collaborators(user_id);
+    CREATE INDEX IF NOT EXISTS idx_collab_requests_to_status ON collab_requests(to_uid, status);
+    CREATE INDEX IF NOT EXISTS idx_collab_requests_from_uid ON collab_requests(from_uid);
+    CREATE INDEX IF NOT EXISTS idx_tasks_is_shared ON tasks(is_shared);
   `)
 }
 
@@ -89,20 +141,39 @@ export function getTaskById(id: string): TaskRow | null {
   return db.getFirstSync<TaskRow>('SELECT * FROM tasks WHERE id = ? AND is_deleted = 0', [id])
 }
 
-export function upsertTask(task: Omit<TaskRow, 'is_deleted'>): void {
+/** Includes soft-deleted rows — needed by the push owner-guard. */
+export function getRawTaskById(id: string): TaskRow | null {
+  const db = getDb()
+  return db.getFirstSync<TaskRow>('SELECT * FROM tasks WHERE id = ?', [id])
+}
+
+export function upsertTask(task: TaskRow): void {
   const db = getDb()
   db.runSync(
-    `INSERT INTO tasks (id, owner_id, title, task_date, task_time, status, is_deleted, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+    `INSERT INTO tasks (id, owner_id, title, task_date, task_time, status, is_deleted, is_shared, owner_name, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        owner_id = excluded.owner_id,
        title = excluded.title,
        task_date = excluded.task_date,
        task_time = excluded.task_time,
        status = excluded.status,
-       is_deleted = 0,
+       is_deleted = excluded.is_deleted,
+       is_shared = excluded.is_shared,
+       owner_name = excluded.owner_name,
        updated_at = excluded.updated_at`,
-    [task.id, task.owner_id, task.title, task.task_date, task.task_time, task.status, task.updated_at],
+    [
+      task.id,
+      task.owner_id,
+      task.title,
+      task.task_date,
+      task.task_time,
+      task.status,
+      task.is_deleted,
+      task.is_shared ?? 0,
+      task.owner_name ?? null,
+      task.updated_at,
+    ],
   )
 }
 

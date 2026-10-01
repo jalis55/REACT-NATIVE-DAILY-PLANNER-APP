@@ -47,6 +47,10 @@ function taskRowToTask(row: TaskRow): Task {
     time: row.task_time,
     isCompleted: row.status === 'completed',
     createdAt: row.created_at,
+    owner_id: row.owner_id,
+    date: row.task_date,
+    is_shared: row.is_shared === 1,
+    owner_name: row.owner_name ?? null,
   }
 }
 
@@ -73,6 +77,8 @@ export function createTask(input: NewTaskInput): Task {
     task_time: input.taskTime,
     status: input.isCompleted ? 'completed' : 'pending',
     is_deleted: 0,
+    is_shared: 0,
+    owner_name: null,
     updated_at: now,
     created_at: now,
   }
@@ -95,6 +101,9 @@ export function updateTask(taskId: string, patch: TaskUpdate): Task | null {
   const ownerId = getOwnerId()
   const existing = getTaskById(taskId)
   if (!existing) return null
+  // Read-only guard: never mutate (or enqueue writes for) a task I don't own.
+  // UI-only — RLS is the real enforcement at the server.
+  if (existing.owner_id !== ownerId) return null
 
   const now = nowISO()
   const updatedRow: TaskRow = {
@@ -124,6 +133,9 @@ export function updateTask(taskId: string, patch: TaskUpdate): Task | null {
 
 export function deleteTask(taskId: string): void {
   const ownerId = getOwnerId()
+  const existing = getTaskById(taskId)
+  // Read-only guard: only the owner may delete (RLS enforces this server-side).
+  if (!existing || existing.owner_id !== ownerId) return
   const now = nowISO()
   softDeleteTask(taskId, ownerId, now)
 

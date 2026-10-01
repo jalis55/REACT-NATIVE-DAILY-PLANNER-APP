@@ -7,6 +7,7 @@ import {
   setLastSync,
   getPendingOpsCount,
   getDb,
+  getRawTaskById,
 } from '../db/database'
 import type { TaskRow } from '../db/types'
 import { useSyncStore } from '../store/syncStore'
@@ -35,6 +36,16 @@ export async function push(): Promise<{ pushed: number; networkOk: boolean }> {
   let networkOk = true
 
   for (const op of latestOps) {
+    // Owner guard: never write to a task I don't own (collaborators are
+    // read-only; RLS would reject it anyway — drop the op instead of retrying).
+    const localRow = getRawTaskById(op.taskId)
+    const payloadOwnerId = typeof op.payload.owner_id === 'string' ? op.payload.owner_id : undefined
+    const taskOwnerId = localRow?.owner_id ?? payloadOwnerId
+    if (taskOwnerId !== undefined && taskOwnerId !== user.id) {
+      syncQueue.removeAllForTask(op.taskId)
+      continue
+    }
+
     try {
       await applyRemoteOp(op, user.id)
       syncQueue.removeAllForTask(op.taskId)
@@ -111,12 +122,9 @@ export async function pull(): Promise<{ pulled: number; success: boolean }> {
   const lastSync = getLastSync()
 
   try {
-    const { data, error } = await supabase
-      .from('tasks')
-      .select('*')
-      .eq('owner_id', user.id)
-      .gt('updated_at', lastSync)
-      .order('updated_at', { ascending: true })
+    // Single round-trip: own tasks + tasks shared with me (Phase 3, Step 3.2).
+    // The RPC is incremental via p_since, so this stays cheap on every sync.
+    const { data, error } = await supabase.rpc('get_my_tasks', { p_since: lastSync })
 
     if (error) throw error
 
@@ -148,9 +156,11 @@ export async function pull(): Promise<{ pulled: number; success: boolean }> {
           owner_id: remoteRow.owner_id as string,
           title: remoteRow.title as string,
           task_date: remoteRow.task_date as string,
-          task_time: remoteRow.task_time as string,
+          task_time: (remoteRow.task_time as string) ?? '',
           status: (remoteRow.status as 'pending' | 'completed') ?? 'pending',
           is_deleted: remoteRow.is_deleted ? 1 : 0,
+          is_shared: remoteRow.is_shared ? 1 : 0,
+          owner_name: (remoteRow.owner_name as string | null) ?? null,
           updated_at: updatedAt,
         }
 

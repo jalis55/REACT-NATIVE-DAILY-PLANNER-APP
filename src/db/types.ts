@@ -8,8 +8,16 @@ export type TaskRow = {
   task_time: string
   status: TaskStatus
   is_deleted: number
+  /** 1 when the task belongs to another user (shared with me). Computed at pull. */
+  is_shared?: number
+  /** Owner display name for shared tasks (denormalized by get_my_tasks). */
+  owner_name?: string | null
   updated_at: string
-  created_at: string
+  /**
+   * Local-only bookkeeping. Optional: neither the local DDL nor the server
+   * tasks table defines this column (rows coming from sync simply lack it).
+   */
+  created_at?: string
 }
 
 export type SyncOp = 'create' | 'update' | 'delete'

@@ -30,6 +30,11 @@ export function todayKey(d: Date = new Date()): string {
   return dateKey(d.getFullYear(), d.getMonth(), d.getDate())
 }
 
+/** True when the "YYYY-MM-DD" key is before today (ISO strings compare safely). */
+export function isPastDate(key: string): boolean {
+  return Boolean(key) && key < todayKey()
+}
+
 export function dateKey(year: number, monthIndex: number, day: number): string {
   return `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 }
