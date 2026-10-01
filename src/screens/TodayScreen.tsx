@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react'
 import { RefreshControl, ScrollView, Share, StyleSheet, Text, View } from 'react-native'
-import { useFocusEffect } from '@react-navigation/native'
+import { useFocusEffect, useNavigation } from '@react-navigation/native'
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import Header from '../components/Header'
 import DateBanner from '../components/DateBanner'
 import MomentumCard from '../components/MomentumCard'
@@ -14,10 +15,12 @@ import { syncAll } from '../services/syncService'
 import { colors, radius, spacing } from '../theme'
 import { formatDateLabel, formatTimeAmPm, todayKey } from '../utils/date'
 import type { Task } from '../types'
+import type { MainStackParamList } from '../navigation/types'
 
 export default function TodayScreen() {
   const { selectedDate, tasks, addTask, updateTask, toggleTask, deleteTask, refresh } = useTasks()
   const { isSyncing, pendingOps, lastSyncAt } = useSyncStore()
+  const navigation = useNavigation<NativeStackNavigationProp<MainStackParamList>>()
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editing, setEditing] = useState<Task | null>(null)
 
@@ -62,6 +65,10 @@ export default function TodayScreen() {
     } catch {
       // dismissed
     }
+  }
+
+  const openDetail = (task: Task) => {
+    navigation.navigate('TaskDetail', { taskId: task.id })
   }
 
   const onRefresh = useCallback(async () => {
@@ -113,6 +120,7 @@ export default function TodayScreen() {
                 onEdit={() => openEdit(task)}
                 onDelete={() => deleteTask(task.id)}
                 onShare={() => share(task)}
+                onOpen={() => openDetail(task)}
               />
             ))}
           </View>

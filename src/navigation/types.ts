@@ -4,6 +4,12 @@ export type RootTabParamList = {
   Settings: undefined
 }
 
+export type MainStackParamList = {
+  Tabs: undefined
+  TaskDetail: { taskId: string }
+  SearchUsers: { taskId: string }
+}
+
 export type AuthStackParamList = {
   Login: undefined
 }

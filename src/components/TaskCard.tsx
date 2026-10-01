@@ -12,6 +12,8 @@ type Props = {
   onEdit: () => void
   onDelete: () => void
   onShare: () => void
+  /** Open the TaskDetail screen for this task (Phase 3). */
+  onOpen: () => void
 }
 
 export default function TaskCard({
@@ -22,12 +24,18 @@ export default function TaskCard({
   onEdit,
   onDelete,
   onShare,
+  onOpen,
 }: Props) {
   const label = splitTimeLabel(task.time)
   const tone = badgePalette[index % badgePalette.length]
 
   return (
-    <View style={styles.card}>
+    <Pressable
+      style={styles.card}
+      onPress={onOpen}
+      accessibilityRole="button"
+      accessibilityLabel={`Open ${task.title || 'task'} details`}
+    >
       {label ? (
         <View style={[styles.badge, { backgroundColor: tone.bg }]}>
           <Text style={[styles.badgeTime, { color: tone.fg }]}>{label.time}</Text>
@@ -88,7 +96,7 @@ export default function TaskCard({
       >
         {task.isCompleted && <Ionicons name="checkmark" size={16} color="#FFFFFF" />}
       </Pressable>
-    </View>
+    </Pressable>
   )
 }
 

@@ -1,6 +1,7 @@
 import type { ComponentProps } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { NavigationContainer } from '@react-navigation/native'
+import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import {
   createBottomTabNavigator,
   type BottomTabBarProps,
@@ -10,7 +11,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import TodayScreen from '../screens/TodayScreen'
 import CalendarScreen from '../screens/CalendarScreen'
 import SettingsScreen from '../screens/SettingsScreen'
-import type { RootTabParamList } from './types'
+import TaskDetailScreen from '../screens/TaskDetailScreen'
+import SearchUsersScreen from '../screens/SearchUsersScreen'
+import type { RootTabParamList, MainStackParamList } from './types'
 import { colors } from '../theme'
 
 type IconName = ComponentProps<typeof Ionicons>['name']
@@ -53,18 +56,31 @@ function TabBar({ state, navigation }: BottomTabBarProps) {
 }
 
 const Tab = createBottomTabNavigator<RootTabParamList>()
+const Stack = createNativeStackNavigator<MainStackParamList>()
+
+function RootTabs() {
+  return (
+    <Tab.Navigator
+      screenOptions={{ headerShown: false }}
+      tabBar={(props) => <TabBar {...props} />}
+    >
+      <Tab.Screen name="Today" component={TodayScreen} />
+      <Tab.Screen name="Calendar" component={CalendarScreen} />
+      <Tab.Screen name="Settings" component={SettingsScreen} />
+    </Tab.Navigator>
+  )
+}
 
 export default function RootNavigator() {
   return (
     <NavigationContainer>
-      <Tab.Navigator
-        screenOptions={{ headerShown: false }}
-        tabBar={(props) => <TabBar {...props} />}
-      >
-        <Tab.Screen name="Today" component={TodayScreen} />
-        <Tab.Screen name="Calendar" component={CalendarScreen} />
-        <Tab.Screen name="Settings" component={SettingsScreen} />
-      </Tab.Navigator>
+      {/* Phase 3: stack wrapper so TaskDetail / SearchUsers can be pushed
+          on top of the tabs (tabs themselves are unchanged). */}
+      <Stack.Navigator screenOptions={{ headerShown: false }}>
+        <Stack.Screen name="Tabs" component={RootTabs} />
+        <Stack.Screen name="TaskDetail" component={TaskDetailScreen} />
+        <Stack.Screen name="SearchUsers" component={SearchUsersScreen} />
+      </Stack.Navigator>
     </NavigationContainer>
   )
 }
