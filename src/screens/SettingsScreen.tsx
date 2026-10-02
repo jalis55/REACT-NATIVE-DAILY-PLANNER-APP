@@ -12,6 +12,7 @@ import {
 import { Ionicons } from '@expo/vector-icons'
 import Header from '../components/Header'
 import { useAuthStore } from '../store/authStore'
+import { clearAllDefaults } from '../db/repository'
 import { colors, radius, spacing } from '../theme'
 
 function initialsOf(name: string | null, email: string | null): string {
@@ -54,6 +55,24 @@ export default function SettingsScreen() {
     } finally {
       setLoggingOut(false)
     }
+  }
+
+  const confirmClearDefaults = () => {
+    Alert.alert(
+      'Clear all defaults?',
+      'This will remove all default task templates and "Plan your day" placeholders. Tasks you created from templates will NOT be deleted.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Clear',
+          style: 'destructive',
+          onPress: () => {
+            clearAllDefaults()
+            Alert.alert('Done', 'All defaults cleared. Restart the app for a fresh start.')
+          },
+        },
+      ],
+    )
   }
 
   return (
@@ -118,6 +137,24 @@ export default function SettingsScreen() {
           )}
         </Pressable>
 
+        <View style={styles.section}>
+          <Text style={styles.eyebrow}>DANGER ZONE</Text>
+        </View>
+
+        <Pressable
+          style={({ pressed }) => [styles.dangerBtn, pressed && styles.pressed]}
+          onPress={confirmClearDefaults}
+          accessibilityRole="button"
+          accessibilityLabel="Clear all defaults"
+        >
+          <Ionicons name="trash-outline" size={18} color={colors.danger} />
+          <Text style={styles.dangerBtnText}>Clear all default tasks & templates</Text>
+        </Pressable>
+
+        <Text style={styles.hint}>
+          Removes default templates and &ldquo;Plan your day&rdquo; placeholders. Your created tasks are safe.
+        </Text>
+
         <Text style={styles.hint}>
           Signing out signs you out of your Supabase account on this device.
         </Text>
@@ -167,5 +204,17 @@ const styles = StyleSheet.create({
   },
   pressed: { opacity: 0.6 },
   logoutText: { fontSize: 14, fontWeight: '700', color: colors.danger },
+  dangerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
+    height: 52,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  dangerBtnText: { fontSize: 14, fontWeight: '700', color: colors.danger },
   hint: { fontSize: 12, color: colors.inkSoft, textAlign: 'center', lineHeight: 17 },
 })

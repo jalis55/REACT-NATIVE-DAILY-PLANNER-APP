@@ -154,6 +154,11 @@ export default function CalendarScreen(_props: Props) {
       }))
   }, [dayTasks])
 
+  const untimedTasks = useMemo(
+    () => dayTasks.filter((t) => !t.time || t.time.trim() === ''),
+    [dayTasks],
+  )
+
   const weekDates = useMemo(() => {
     const start = weekStart(selectedDate)
     return Array.from({ length: 7 }, (_, i) => {
@@ -279,10 +284,72 @@ export default function CalendarScreen(_props: Props) {
 
       <ScrollView
         style={styles.timelineScroll}
-        contentContainerStyle={[styles.timelineContent, { height: timelineHeight }]}
+        contentContainerStyle={styles.timelineContent}
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.timelineGrid}>
+        {untimedTasks.length > 0 && (
+          <View style={styles.allDaySection}>
+            <Text style={styles.allDayLabel}>ALL DAY</Text>
+            {untimedTasks.map((t) => (
+              <Pressable
+                key={t.id}
+                onPress={() => toggleTask(t.id)}
+                style={[styles.allDayCard, t.isCompleted && styles.allDayCardDone]}
+                accessibilityRole="button"
+                accessibilityLabel={`Toggle ${t.title}`}
+              >
+                <View style={styles.allDayContent}>
+                  <Text
+                    style={[styles.allDayTitle, t.isCompleted && styles.eventTitleDone]}
+                    numberOfLines={1}
+                  >
+                    {t.title}
+                  </Text>
+                  <Text style={styles.allDayTime}>
+                    {t.isCompleted ? 'Done' : 'All day'}
+                  </Text>
+                </View>
+                <View style={styles.eventActions}>
+                  <Pressable
+                    onPress={() =>
+                      setEditingTask({
+                        id: t.id,
+                        title: t.title,
+                        time: '',
+                        completed: t.isCompleted,
+                        category: 'purple',
+                      })
+                    }
+                    style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Edit ${t.title}`}
+                  >
+                    <Ionicons name="pencil" size={14} color={colors.inkSoft} />
+                  </Pressable>
+                  <Pressable
+                    onPress={() =>
+                      Alert.alert('Delete task?', `Remove "${t.title}"?`, [
+                        { text: 'Cancel', style: 'cancel' },
+                        {
+                          text: 'Delete',
+                          style: 'destructive',
+                          onPress: () => deleteTask(t.id),
+                        },
+                      ])
+                    }
+                    style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Delete ${t.title}`}
+                  >
+                    <Ionicons name="trash-outline" size={14} color={colors.inkSoft} />
+                  </Pressable>
+                </View>
+              </Pressable>
+            ))}
+          </View>
+        )}
+
+        <View style={[styles.timelineGrid, { height: timelineHeight }]}>
           {timeLabels.map((label, i) => {
             const top = i * HOUR_HEIGHT
             return (
@@ -497,9 +564,46 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
   },
   timelineGrid: {
-    flex: 1,
     paddingLeft: TIME_COLUMN_WIDTH,
     position: 'relative',
+  },
+  allDaySection: {
+    paddingBottom: spacing.md,
+    gap: spacing.xs,
+  },
+  allDayLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1.6,
+    color: colors.inkSoft,
+    paddingTop: spacing.sm,
+  },
+  allDayCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: radius.md,
+    borderLeftWidth: 3,
+    borderLeftColor: colors.brand,
+    backgroundColor: colors.surface,
+    padding: spacing.sm,
+    gap: spacing.xs,
+  },
+  allDayCardDone: {
+    opacity: 0.6,
+  },
+  allDayContent: {
+    flex: 1,
+    minWidth: 0,
+  },
+  allDayTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  allDayTime: {
+    fontSize: 11,
+    fontWeight: '500',
+    color: colors.inkSoft,
   },
   timeRow: {
     position: 'absolute',

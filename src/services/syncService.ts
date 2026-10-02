@@ -144,39 +144,37 @@ export async function pull(): Promise<{ pulled: number; success: boolean }> {
     let pulled = 0
     const db = getDb()
 
-    await db.withTransactionAsync(async () => {
-      for (const remoteRow of data as Record<string, unknown>[]) {
-        const taskId = remoteRow.id as string
-        const updatedAt = remoteRow.updated_at as string
+    for (const remoteRow of data as Record<string, unknown>[]) {
+      const taskId = remoteRow.id as string
+      const updatedAt = remoteRow.updated_at as string
 
-        const existing = db.getFirstSync<TaskRow>('SELECT * FROM tasks WHERE id = ?', [
-          taskId,
-        ])
+      const existing = db.getFirstSync<TaskRow>('SELECT * FROM tasks WHERE id = ?', [
+        taskId,
+      ])
 
-        if (existing && existing.updated_at >= updatedAt) {
-          continue
-        }
-
-        const taskRow: TaskRow = {
-          id: taskId,
-          owner_id: remoteRow.owner_id as string,
-          title: remoteRow.title as string,
-          task_date: remoteRow.task_date as string,
-          task_time: (remoteRow.task_time as string) ?? '',
-          status: (remoteRow.status as 'pending' | 'completed') ?? 'pending',
-          is_deleted: remoteRow.is_deleted ? 1 : 0,
-          is_shared: remoteRow.is_shared ? 1 : 0,
-          owner_name: (remoteRow.owner_name as string | null) ?? null,
-          updated_at: updatedAt,
-        }
-
-        upsertTask(taskRow)
-        pulled += 1
+      if (existing && existing.updated_at >= updatedAt) {
+        continue
       }
 
-      const now = new Date().toISOString()
-      setLastSync(now)
-    })
+      const taskRow: TaskRow = {
+        id: taskId,
+        owner_id: remoteRow.owner_id as string,
+        title: remoteRow.title as string,
+        task_date: remoteRow.task_date as string,
+        task_time: (remoteRow.task_time as string) ?? '',
+        status: (remoteRow.status as 'pending' | 'completed') ?? 'pending',
+        is_deleted: remoteRow.is_deleted ? 1 : 0,
+        is_shared: remoteRow.is_shared ? 1 : 0,
+        owner_name: (remoteRow.owner_name as string | null) ?? null,
+        updated_at: updatedAt,
+      }
+
+      upsertTask(taskRow)
+      pulled += 1
+    }
+
+    const now = new Date().toISOString()
+    setLastSync(now)
 
     useSyncStore.getState().setLastSync(new Date().toISOString())
     return { pulled, success: true }

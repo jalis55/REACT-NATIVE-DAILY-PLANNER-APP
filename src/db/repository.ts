@@ -252,3 +252,13 @@ export function updateDefaultTaskTemplate(id: string, title: string, taskTime: s
     [title, taskTime || '', id],
   )
 }
+
+// Clear all default tasks and templates for a fresh start
+export function clearAllDefaults(): void {
+  const db = getDb()
+  db.execSync(`
+    DELETE FROM default_task_templates;
+    DELETE FROM tasks WHERE id LIKE 'default:%';
+    DELETE FROM sync_queue WHERE task_id LIKE 'default:%';
+  `)
+}
