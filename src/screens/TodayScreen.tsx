@@ -8,7 +8,6 @@ import MomentumCard from '../components/MomentumCard'
 import TaskCard from '../components/TaskCard'
 import FAB from '../components/FAB'
 import AddTaskSheet from '../components/AddTaskSheet'
-import SyncBanner from '../components/SyncBanner'
 import { useAuthStore } from '../store/authStore'
 import { useTasks } from '../store/TasksContext'
 import { useSyncStore } from '../store/syncStore'
@@ -21,7 +20,7 @@ import type { MainStackParamList } from '../navigation/types'
 
 export default function TodayScreen() {
   const { selectedDate, tasks, addTask, updateTask, toggleTask, deleteTask, refresh } = useTasks()
-  const { isSyncing, pendingOps } = useSyncStore()
+  const { isSyncing } = useSyncStore()
   const meId = useAuthStore((s) => s.user?.id ?? '')
   const navigation = useNavigation<NativeStackNavigationProp<MainStackParamList>>()
   const [sheetOpen, setSheetOpen] = useState(false)
@@ -87,14 +86,7 @@ export default function TodayScreen() {
 
   return (
     <View style={styles.screen}>
-      <SyncBanner />
       <Header />
-
-      {pendingOps > 0 && !isSyncing && (
-        <View style={styles.pendingRow}>
-          <Text style={styles.pendingText}>{pendingOps} change{pendingOps === 1 ? '' : 's'} pending sync</Text>
-        </View>
-      )}
 
       <DateBanner label={formatDateLabel(selectedDate)} />
 
@@ -204,11 +196,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
   },
   emptyText: { textAlign: 'center', fontSize: 13, color: colors.inkSoft },
-  pendingRow: {
-    paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.xs,
-  },
-  pendingText: { fontSize: 12, fontWeight: 600, color: colors.inkSoft },
   chips: { flexDirection: 'row', gap: spacing.sm },
   chip: {
     paddingHorizontal: spacing.md,

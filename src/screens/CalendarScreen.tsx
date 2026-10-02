@@ -3,7 +3,6 @@ import { useWindowDimensions, Alert, Pressable, ScrollView, StyleSheet, Text, Vi
 import { Ionicons } from '@expo/vector-icons'
 import { useFocusEffect } from '@react-navigation/native'
 import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs'
-import SyncBanner from '../components/SyncBanner'
 import FAB from '../components/FAB'
 import AddTaskSheet from '../components/AddTaskSheet'
 import { useTasks } from '../store/TasksContext'
@@ -193,8 +192,6 @@ export default function CalendarScreen(_props: Props) {
 
   return (
     <View style={styles.screen}>
-      <SyncBanner />
-
       <View style={styles.headerSection}>
         <Text style={styles.eyebrow}>YOUR SCHEDULE</Text>
         <Text style={styles.monthLabel}>{monthLabel}</Text>
