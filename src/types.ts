@@ -5,12 +5,6 @@ export type Task = {
   time: string
   isCompleted: boolean
   createdAt?: string
-  /** Owning user's id — differs from the local user for shared tasks. */
-  owner_id: string
   /** Scheduled day as "YYYY-MM-DD". */
   date: string
-  /** True when the task belongs to someone else (read-only for me). */
-  is_shared: boolean
-  /** Owner display name for shared tasks (denormalized at pull). */
-  owner_name?: string | null
 }

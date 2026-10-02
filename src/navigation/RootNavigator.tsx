@@ -1,40 +1,29 @@
-import type { ComponentProps } from 'react'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { NavigationContainer } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import {
   createBottomTabNavigator,
   type BottomTabBarProps,
 } from '@react-navigation/bottom-tabs'
+import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import TodayScreen from '../screens/TodayScreen'
 import CalendarScreen from '../screens/CalendarScreen'
-import InboxScreen from '../screens/InboxScreen'
 import SettingsScreen from '../screens/SettingsScreen'
 import TaskDetailScreen from '../screens/TaskDetailScreen'
-import DailyDefaultsScreen from '../screens/DailyDefaultsScreen'
-import SearchUsersScreen from '../screens/SearchUsersScreen'
-import type {
-  RootTabParamList,
-  MainStackParamList,
-  SettingsStackParamList,
-} from './types'
-import { useCollabStore } from '../store/collabStore'
+import type { RootTabParamList, MainStackParamList, SettingsStackParamList } from './types'
 import { colors } from '../theme'
 
-type IconName = ComponentProps<typeof Ionicons>['name']
+type IconName = React.ComponentProps<typeof Ionicons>['name']
 
 const TABS: Record<string, { label: string; icon: IconName; iconOutline: IconName }> = {
   Today: { label: 'Tasks', icon: 'document-text', iconOutline: 'document-text-outline' },
   Calendar: { label: 'Calendar', icon: 'calendar', iconOutline: 'calendar-outline' },
   Settings: { label: 'Settings', icon: 'settings', iconOutline: 'settings-outline' },
-  Inbox: { label: 'Inbox', icon: 'mail', iconOutline: 'mail-outline' },
 }
 
 function TabBar({ state, navigation }: BottomTabBarProps) {
   const insets = useSafeAreaInsets()
-  const pendingCount = useCollabStore((s) => s.pendingCount)
 
   return (
     <View style={[styles.bar, { paddingBottom: Math.max(insets.bottom, 8) }]}>
@@ -55,13 +44,6 @@ function TabBar({ state, navigation }: BottomTabBarProps) {
                 size={20}
                 color={focused ? colors.brandStrong : colors.muted}
               />
-              {route.name === 'Inbox' && pendingCount > 0 && (
-                <View style={styles.badge}>
-                  <Text style={styles.badgeText}>
-                    {pendingCount > 99 ? '99+' : String(pendingCount)}
-                  </Text>
-                </View>
-              )}
             </View>
             <Text style={[styles.label, focused && styles.labelOn]}>{meta.label}</Text>
           </Pressable>
@@ -75,16 +57,10 @@ const Tab = createBottomTabNavigator<RootTabParamList>()
 const Stack = createNativeStackNavigator<MainStackParamList>()
 const SettingsStack = createNativeStackNavigator<SettingsStackParamList>()
 
-/**
- * Nested stack inside the Settings tab. Pushing DailyDefaults here (instead of
- * onto the root stack) keeps the custom bottom TabBar visible above it, so it
- * behaves like every other tab-level screen.
- */
 function SettingsStackScreen() {
   return (
     <SettingsStack.Navigator screenOptions={{ headerShown: false }}>
       <SettingsStack.Screen name="SettingsHome" component={SettingsScreen} />
-      <SettingsStack.Screen name="DailyDefaults" component={DailyDefaultsScreen} />
     </SettingsStack.Navigator>
   )
 }
@@ -97,7 +73,6 @@ function RootTabs() {
     >
       <Tab.Screen name="Today" component={TodayScreen} />
       <Tab.Screen name="Calendar" component={CalendarScreen} />
-      <Tab.Screen name="Inbox" component={InboxScreen} />
       <Tab.Screen name="Settings" component={SettingsStackScreen} />
     </Tab.Navigator>
   )
@@ -106,13 +81,9 @@ function RootTabs() {
 export default function RootNavigator() {
   return (
     <NavigationContainer>
-      {/* Root stack sits ABOVE the tabs. Only full-screen (modal-like) routes
-          live here. Anything that should keep the tab bar goes inside a tab's
-          own nested stack (see SettingsStackScreen). */}
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         <Stack.Screen name="Tabs" component={RootTabs} />
         <Stack.Screen name="TaskDetail" component={TaskDetailScreen} />
-        <Stack.Screen name="SearchUsers" component={SearchUsersScreen} />
       </Stack.Navigator>
     </NavigationContainer>
   )
@@ -140,17 +111,4 @@ const styles = StyleSheet.create({
   iconWrapOn: { backgroundColor: colors.brandSoft },
   label: { fontSize: 11, fontWeight: '600', color: colors.muted },
   labelOn: { color: colors.brandStrong },
-  badge: {
-    position: 'absolute',
-    top: -4,
-    right: 6,
-    minWidth: 18,
-    height: 18,
-    borderRadius: 9,
-    backgroundColor: colors.danger,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 4,
-  },
-  badgeText: { fontSize: 10, fontWeight: '800', color: colors.surface },
 })

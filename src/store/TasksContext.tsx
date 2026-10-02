@@ -8,11 +8,9 @@ import {
   type ReactNode,
 } from 'react'
 import type { Task } from '../types'
-import { useAuthStore } from '../store/authStore'
-import { useSyncStore } from '../store/syncStore'
-import { useTaskRefreshStore } from '../store/taskRefreshStore'
+import { useAuthStore } from './authStore'
 import { todayKey } from '../utils/date'
-import * as repository from '../db/repository'
+import * as tasksApi from '../lib/tasksApi'
 
 export type SortOption = 'Time' | 'Manual' | 'Created'
 
@@ -20,10 +18,12 @@ type TasksContextValue = {
   selectedDate: string
   setSelectedDate: (key: string) => void
   tasks: Task[]
-  addTask: (title: string, time: string) => void
-  updateTask: (id: string, patch: Partial<Pick<Task, 'title' | 'time'>>) => void
-  toggleTask: (id: string) => void
-  deleteTask: (id: string) => void
+  loading: boolean
+  error: string | null
+  addTask: (title: string, time: string) => Promise<void>
+  updateTask: (id: string, patch: Partial<Pick<Task, 'title' | 'time'>>) => Promise<void>
+  toggleTask: (id: string) => Promise<void>
+  deleteTask: (id: string) => Promise<void>
   reorder: (fromIndex: number, toIndex: number) => void
   refresh: () => void
   sortOption: SortOption
@@ -34,108 +34,78 @@ const TasksContext = createContext<TasksContextValue | null>(null)
 
 export function TasksProvider({ children }: { children: ReactNode }) {
   const { user } = useAuthStore()
+  const userId = user?.id ?? ''
   const [selectedDate, setSelectedDate] = useState<string>(() => todayKey())
-  const [byDate, setByDate] = useState<Record<string, Task[]>>({})
+  const [tasks, setTasks] = useState<Task[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const [sortOption, setSortOption] = useState<SortOption>('Time')
-
-  const refreshTrigger = useTaskRefreshStore((s) => s.key)
-
-  const tasks = useMemo(() => {
-    if (!user) return []
-    const raw = byDate[selectedDate] ?? []
-    if (sortOption === 'Time') {
-      return [...raw].sort((a, b) => {
-        const ta = a.time ?? '99:99'
-        const tb = b.time ?? '99:99'
-        if (ta < tb) return -1
-        if (ta > tb) return 1
-        return 0
-      })
-    }
-    if (sortOption === 'Created') {
-      return [...raw].sort((a, b) => {
-        const da = a.createdAt ?? ''
-        const db = b.createdAt ?? ''
-        if (da < db) return -1
-        if (da > db) return 1
-        return 0
-      })
-    }
-    return raw
-  }, [byDate, selectedDate, user, sortOption])
-
-  const loadTasks = useCallback(
-    (date: string) => {
-      if (!user) return null
-      try {
-        // Expand daily default-task templates into real rows for this date
-        // (idempotent — only creates templates not yet applied to this day).
-        const hydrated = repository.applyDailyTemplates(date)
-        const merged = repository.getTasksForDate(date)
-        setByDate((prev) => ({ ...prev, [date]: merged }))
-        if (hydrated.length > 0) {
-          useSyncStore.getState().setPendingCount(
-            useSyncStore.getState().pendingOps + hydrated.length,
-          )
-        }
-        return merged
-      } catch (err) {
-        console.warn('Failed to load tasks for date:', date, err)
-        return null
-      }
-    },
-    [user],
-  )
+  const [refreshKey, setRefreshKey] = useState(0)
 
   const refresh = useCallback(() => {
-    loadTasks(selectedDate)
-    useTaskRefreshStore.getState().refresh()
-  }, [selectedDate, loadTasks])
+    setRefreshKey((k) => k + 1)
+  }, [])
+
+  const loadTasks = useCallback(
+    async (date: string) => {
+      if (!userId) {
+        setTasks([])
+        return
+      }
+      setLoading(true)
+      setError(null)
+      try {
+        const result = await tasksApi.fetchTasks(date, userId)
+        setTasks(result)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load tasks')
+      } finally {
+        setLoading(false)
+      }
+    },
+    [userId],
+  )
 
   useEffect(() => {
-    if (!user) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (!userId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setTasks([])
+      return
+    }
     void loadTasks(selectedDate)
-  }, [user, selectedDate, refreshTrigger]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [userId, selectedDate, refreshKey, loadTasks])
 
   const mutate = useCallback(
     (fn: (list: Task[]) => Task[]) => {
-      if (!user) return
-      setByDate((prev) => {
-        const current = prev[selectedDate] ?? []
-        const next = fn(current)
-        return { ...prev, [selectedDate]: next }
-      })
+      setTasks((prev) => fn(prev))
     },
-    [selectedDate, user],
+    [],
   )
 
   const addTask = useCallback(
-    (title: string, time: string) => {
-      if (!user) return
+    async (title: string, time: string) => {
+      if (!userId) return
       const trimmed = title.trim()
       if (!trimmed && !time) return
+      setError(null)
       try {
-        const created = repository.createTask({
-          title: trimmed,
-          taskDate: selectedDate,
-          taskTime: time,
-          isCompleted: false,
-        })
+        const created = await tasksApi.createTask(
+          { title: trimmed, taskDate: selectedDate, taskTime: time },
+          userId,
+        )
         mutate((list) => [...list, created])
-        useSyncStore.getState().setPendingCount(useSyncStore.getState().pendingOps + 1)
       } catch (err) {
-        console.warn('Failed to add task:', err)
+        setError(err instanceof Error ? err.message : 'Failed to add task')
       }
     },
-    [selectedDate, user, mutate],
+    [userId, selectedDate, mutate],
   )
 
   const updateTask = useCallback(
-    (id: string, patch: Partial<Pick<Task, 'title' | 'time'>>) => {
-      if (!user) return
+    async (id: string, patch: Partial<Pick<Task, 'title' | 'time'>>) => {
+      setError(null)
       try {
-        const updated = repository.updateTask(id, {
+        const updated = await tasksApi.updateTask(id, {
           title: patch.title,
           taskTime: patch.time,
         })
@@ -143,43 +113,40 @@ export function TasksProvider({ children }: { children: ReactNode }) {
           mutate((list) => list.map((t) => (t.id === id ? updated : t)))
         }
       } catch (err) {
-        console.warn('Failed to update task:', err)
+        setError(err instanceof Error ? err.message : 'Failed to update task')
       }
     },
-    [user, mutate],
+    [mutate],
   )
 
   const toggleTask = useCallback(
-    (id: string) => {
-      if (!user) return
+    async (id: string) => {
       const task = tasks.find((t) => t.id === id)
       if (!task) return
+      setError(null)
       try {
-        const updated = repository.updateTask(id, {
-          status: task.isCompleted ? 'pending' : 'completed',
-        })
+        const updated = await tasksApi.toggleTask(id, task.isCompleted)
         if (updated) {
           mutate((list) => list.map((t) => (t.id === id ? updated : t)))
         }
       } catch (err) {
-        console.warn('Failed to toggle task:', err)
+        setError(err instanceof Error ? err.message : 'Failed to toggle task')
       }
     },
-    [user, mutate, tasks],
+    [tasks, mutate],
   )
 
   const deleteTask = useCallback(
-    (id: string) => {
-      if (!user) return
+    async (id: string) => {
+      setError(null)
       try {
-        repository.deleteTask(id)
+        await tasksApi.deleteTask(id)
         mutate((list) => list.filter((t) => t.id !== id))
-        useSyncStore.getState().setPendingCount(useSyncStore.getState().pendingOps + 1)
       } catch (err) {
-        console.warn('Failed to delete task:', err)
+        setError(err instanceof Error ? err.message : 'Failed to delete task')
       }
     },
-    [user, mutate],
+    [mutate],
   )
 
   const reorder = useCallback(
@@ -196,16 +163,40 @@ export function TasksProvider({ children }: { children: ReactNode }) {
       const next = [...tasks]
       const [moved] = next.splice(fromIndex, 1)
       next.splice(toIndex, 0, moved)
-      setByDate((prev) => ({ ...prev, [selectedDate]: next }))
+      setTasks(next)
     },
-    [selectedDate, tasks],
+    [tasks],
   )
+
+  const sortedTasks = useMemo(() => {
+    if (sortOption === 'Time') {
+      return [...tasks].sort((a, b) => {
+        const ta = a.time ?? '99:99'
+        const tb = b.time ?? '99:99'
+        if (ta < tb) return -1
+        if (ta > tb) return 1
+        return 0
+      })
+    }
+    if (sortOption === 'Created') {
+      return [...tasks].sort((a, b) => {
+        const da = a.createdAt ?? ''
+        const db = b.createdAt ?? ''
+        if (da < db) return -1
+        if (da > db) return 1
+        return 0
+      })
+    }
+    return tasks
+  }, [tasks, sortOption])
 
   const value = useMemo(
     () => ({
       selectedDate,
       setSelectedDate,
-      tasks,
+      tasks: sortedTasks,
+      loading,
+      error,
       addTask,
       updateTask,
       toggleTask,
@@ -215,13 +206,24 @@ export function TasksProvider({ children }: { children: ReactNode }) {
       sortOption,
       setSortOption,
     }),
-    [selectedDate, tasks, addTask, updateTask, toggleTask, deleteTask, reorder, refresh, sortOption, setSortOption],
+    [
+      selectedDate,
+      sortedTasks,
+      loading,
+      error,
+      addTask,
+      updateTask,
+      toggleTask,
+      deleteTask,
+      reorder,
+      refresh,
+      sortOption,
+    ],
   )
 
   return <TasksContext.Provider value={value}>{children}</TasksContext.Provider>
 }
 
-// eslint-disable-next-line react-refresh/only-export-components
 export function useTasks(): TasksContextValue {
   const ctx = useContext(TasksContext)
   if (!ctx) throw new Error('useTasks must be used within a TasksProvider')

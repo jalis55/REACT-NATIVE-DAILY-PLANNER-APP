@@ -10,10 +10,11 @@ import {
 import { Ionicons } from '@expo/vector-icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { colors, radius, spacing } from '../theme'
+import type { SortOption } from '../store/TasksContext'
 
 type Props = {
-  sortOption?: string
-  onSortChange?: (option: string) => void
+  sortOption?: SortOption
+  onSortChange?: (option: SortOption) => void
 }
 
 const SORT_OPTIONS = ['Time', 'Manual', 'Created'] as const

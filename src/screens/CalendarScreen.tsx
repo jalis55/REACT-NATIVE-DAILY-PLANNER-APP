@@ -1,16 +1,12 @@
 import { useCallback, useMemo, useState } from 'react'
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import { useFocusEffect, useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import Header from '../components/Header'
-import SyncBanner from '../components/SyncBanner'
 import FAB from '../components/FAB'
 import AddTaskSheet from '../components/AddTaskSheet'
-import { FilterChips } from './TodayScreen'
 import { useTasks } from '../store/TasksContext'
-import { useAuthStore } from '../store/authStore'
-import { syncAll } from '../services/syncService'
 import { isReadOnly } from '../lib/isReadOnly'
 import { badgePalette, colors, radius, spacing } from '../theme'
 import {
@@ -25,10 +21,8 @@ import {
 import type { MainStackParamList } from '../navigation/types'
 import type { Task } from '../types'
 
-/** Weekly rest day, accented red like the reference (Friday in this locale). */
+/** Weekly rest day (Friday in this locale). */
 const REST_DAY = 5
-
-type Tone = { bg: string; fg: string }
 
 /** Gutter label for an hour: 13 -> "1 PM". */
 function hourLabel(hour: number): string {
@@ -56,11 +50,9 @@ function hourOf(time: string): number | null {
 
 export default function CalendarScreen() {
   const stackNav = useNavigation<NativeStackNavigationProp<MainStackParamList>>()
-  const { selectedDate, setSelectedDate, tasks, addTask, updateTask, toggleTask, refresh } =
+  const { selectedDate, setSelectedDate, tasks, addTask, updateTask, toggleTask, refresh, sortOption, setSortOption } =
     useTasks()
-  const meId = useAuthStore((s) => s.user?.id ?? '')
 
-  const [filter, setFilter] = useState<'all' | 'mine' | 'shared'>('all')
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editing, setEditing] = useState<Task | null>(null)
 
@@ -68,13 +60,10 @@ export default function CalendarScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      void syncAll()
       refresh()
     }, [refresh]),
   )
 
-  // The strip always shows the selected day's week — a single source of truth,
-  // so it also follows a selection made on the Tasks tab with no syncing effect.
   const week = useMemo(() => {
     const start = parseDateKey(startOfWeek(selectedDate))
     return Array.from({ length: 7 }, (_, i) => {
@@ -87,31 +76,13 @@ export default function CalendarScreen() {
     })
   }, [selectedDate])
 
-  // A week can straddle two months — label it with its mid-week day.
   const monthLabel = useMemo(() => {
     const mid = parseDateKey((week[3] ?? week[0]).key)
     return formatMonthLabel(mid.getFullYear(), mid.getMonth())
   }, [week])
 
-  const visibleTasks = useMemo(() => {
-    if (filter === 'mine') return tasks.filter((t) => t.owner_id === meId)
-    if (filter === 'shared') return tasks.filter((t) => t.owner_id !== meId)
-    return tasks
-  }, [tasks, filter, meId])
+  const allDay = useMemo(() => tasks.filter((t) => hourOf(t.time) === null), [tasks])
 
-  // Stable pastel tone per task, so two tasks in one hour differ (see reference).
-  const toneOf = useMemo(() => {
-    const map = new Map<string, Tone>()
-    visibleTasks.forEach((t, i) => map.set(t.id, badgePalette[i % badgePalette.length]))
-    return map
-  }, [visibleTasks])
-
-  const allDay = useMemo(() => visibleTasks.filter((t) => hourOf(t.time) === null), [visibleTasks])
-
-  // Contiguous rows spanning the day's timed range, so the gaps between events
-  // still read as time (like the reference). A day with no timed tasks shows no
-  // rows at all rather than a wall of empty hours. Uses `tasks` (not the
-  // filtered list) so the grid does not jump when the filter changes.
   const hours = useMemo(() => {
     const timed = tasks.map((t) => hourOf(t.time)).filter((h): h is number => h !== null)
     if (timed.length === 0) return []
@@ -120,11 +91,8 @@ export default function CalendarScreen() {
     return Array.from({ length: to - from + 1 }, (_, i) => from + i)
   }, [tasks])
 
-  // Past days can be browsed but not edited (matches isReadOnly / the old guard).
   const editable = selectedDate >= today
 
-  // Paging the strip moves the selection, so there is no second date to keep
-  // in sync (and the agenda always matches the highlighted day).
   const shiftWeek = (delta: number) => {
     setSelectedDate(shiftKey(selectedDate, delta * 7))
   }
@@ -138,7 +106,6 @@ export default function CalendarScreen() {
     setSheetOpen(true)
   }
 
-  /** Owners edit their own task in place (the Tasks tab uses the same sheet). */
   const openEdit = (task: Task) => {
     setEditing(task)
     setSheetOpen(true)
@@ -151,19 +118,17 @@ export default function CalendarScreen() {
 
   const submitTask = (title: string, time: string) => {
     if (editing) {
-      updateTask(editing.id, { title, time })
+      void updateTask(editing.id, { title, time })
     } else {
-      addTask(title, time)
+      void addTask(title, time)
     }
     closeSheet()
   }
 
   const renderBlock = (task: Task) => {
-    const tone = toneOf.get(task.id) ?? badgePalette[0]
-    const readOnly = isReadOnly(task, meId)
+    const tone = badgePalette[tasks.indexOf(task) % badgePalette.length]
+    const readOnly = isReadOnly(task)
     const canMutate = editable && !readOnly
-    const mine = task.owner_id === meId
-    const title = mine || !task.owner_name ? task.title : `${task.title} · ${task.owner_name}`
 
     return (
       <Pressable
@@ -178,7 +143,7 @@ export default function CalendarScreen() {
           style={[styles.blockText, { color: tone.fg }, task.isCompleted && styles.blockTextDone]}
         >
           {task.isCompleted ? '✓ ' : ''}
-          {title || 'Untitled task'}
+          {task.title || 'Untitled task'}
         </Text>
 
         {canMutate && (
@@ -197,7 +162,7 @@ export default function CalendarScreen() {
           <Ionicons name="lock-closed" size={12} color={tone.fg} />
         ) : (
           <Pressable
-            onPress={() => toggleTask(task.id)}
+            onPress={() => void toggleTask(task.id)}
             disabled={!editable}
             hitSlop={8}
             style={styles.blockAction}
@@ -218,10 +183,13 @@ export default function CalendarScreen() {
 
   return (
     <View style={styles.screen}>
-      <SyncBanner />
-      <Header />
+      <Header sortOption={sortOption} onSortChange={setSortOption} />
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={false} onRefresh={() => refresh()} />}
+      >
         <View style={styles.card}>
           <View style={styles.head}>
             <Pressable
@@ -293,37 +261,35 @@ export default function CalendarScreen() {
           </View>
         </View>
 
-        <FilterChips filter={filter} onChange={setFilter} />
-
         <View style={styles.agenda}>
           <Text style={styles.agendaTitle}>
             {selectedDate === today ? 'Today' : formatDateLabel(selectedDate)}
           </Text>
 
-          {visibleTasks.length === 0 && (
+          {tasks.length === 0 ? (
             <Text style={styles.empty}>
-              {filter === 'shared'
-                ? 'No tasks shared with you for this day yet.'
-                : 'Nothing planned for this day yet — tap + to add one.'}
+              Nothing planned for this day yet — tap + to add one.
             </Text>
-          )}
+          ) : (
+            <>
+              {allDay.length > 0 && (
+                <View style={styles.hourRow}>
+                  <Text style={styles.hourLabel}>All day</Text>
+                  <View style={styles.slots}>{allDay.map(renderBlock)}</View>
+                </View>
+              )}
 
-          {allDay.length > 0 && (
-            <View style={styles.hourRow}>
-              <Text style={styles.hourLabel}>All day</Text>
-              <View style={styles.slots}>{allDay.map(renderBlock)}</View>
-            </View>
+              {hours.map((hour) => {
+                const blocks = tasks.filter((t) => hourOf(t.time) === hour)
+                return (
+                  <View key={hour} style={styles.hourRow}>
+                    <Text style={styles.hourLabel}>{hourLabel(hour)}</Text>
+                    <View style={styles.slots}>{blocks.map(renderBlock)}</View>
+                  </View>
+                )
+              })}
+            </>
           )}
-
-          {hours.map((hour) => {
-            const blocks = visibleTasks.filter((t) => hourOf(t.time) === hour)
-            return (
-              <View key={hour} style={styles.hourRow}>
-                <Text style={styles.hourLabel}>{hourLabel(hour)}</Text>
-                <View style={styles.slots}>{blocks.map(renderBlock)}</View>
-              </View>
-            )
-          })}
         </View>
       </ScrollView>
 

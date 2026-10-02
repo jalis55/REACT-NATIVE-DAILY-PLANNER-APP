@@ -1,10 +1,10 @@
 {
   "expo": {
-    "name": "daily_planner_mobile_app",
+    "name": "planner",
     "slug": "daily_planner_mobile_app",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/planner.png",
     "userInterfaceStyle": "light",
     "backgroundColor": "#FFFFFF",
     "plugins": [
@@ -14,23 +14,30 @@
           "style": "dark"
         }
       ],
-      "expo-sqlite",
-      "@sentry/react-native"
+      "expo-font"
     ],
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.planner.app"
     },
     "android": {
+      "package": "com.planner.app",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
+        "foregroundImage": "./assets/planner.png",
         "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "monochromeImage": "./assets/planner.png"
       },
       "predictiveBackGestureEnabled": false
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "c193aeb0-f636-443f-abad-29f2b265bdf3"
+      }
+    },
+    "owner": "jalis.tarif"
   }
 }
