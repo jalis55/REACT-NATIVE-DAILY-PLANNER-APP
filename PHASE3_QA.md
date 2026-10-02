@@ -41,6 +41,36 @@ read-only UI, push fan-out.
    - EAS projectId set (`Constants.expoConfig.extra.eas.projectId`), dev build
      installed, push permission granted on both devices.
 
+## Offline migration validation (run this before touching the Dashboard)
+
+The migrations are applied by hand, so they are validated against a real
+Postgres first:
+
+```bash
+./supabase/qa/run.sh          # postgres:17-alpine, wal_level=logical
+KEEP=1 ./supabase/qa/run.sh   # keep the container to poke at
+```
+
+It stubs the Supabase-only pieces (`auth.users`, `auth.uid()`, `vault`,
+`pg_net` with a recording `net.http_post`), applies **001 → 005**, re-applies
+003/004/005 to prove idempotency, then runs the assertions in
+`supabase/qa/90_checks.sql`.
+
+**Last run: 41 passed / 0 failed, zero ERROR lines.** Coverage:
+
+| Group | What it proves |
+|-------|----------------|
+| A | `handle_new_user` creates profiles; notify config row exists |
+| B | profiles readable by any authenticated user; non-owner SELECT/UPDATE/DELETE denied; spoofed `owner_id` / `task_collaborators` / `device_tokens` inserts → 42501 |
+| C | owner CAN add a collaborator; collaborator SELECTs the single (never duplicated) row but UPDATE/DELETE affect 0 rows; `get_my_tasks` returns own+shared with `is_shared`, `owner_name`, `HH:MM` time and an incremental `p_since` cursor |
+| D | request lifecycle: sender insert (pending only), receiver accept (trigger auto-adds collaborator), sender UPDATE → 0 rows |
+| E | fan-out fires for all three events with the vault-held anon key; no-op when unconfigured; a failing provider is swallowed so the write still commits; REPLICA IDENTITY FULL; realtime publication; `get_my_tasks` is authenticated-only; RLS enabled on all six tables |
+
+Migration 005 tolerates `pg_net` being unavailable (`create extension` is
+wrapped in an exception-guarded `DO` block and logs a NOTICE), so a SQL-editor
+run can never abort on it — enable the extension in
+Dashboard → Database → Extensions for push to actually deliver.
+
 ## RLS denial semantics (read this first)
 
 - **Denied `UPDATE`/`DELETE` on a non-owned row = silent 0 rows, NO error.**

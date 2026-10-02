@@ -32,7 +32,17 @@
 
 begin;
 
-create extension if not exists pg_net with schema extensions;
+-- pg_net may already be enabled (Dashboard -> Database -> Extensions) or the
+-- SQL-editor role may lack CREATE EXTENSION. Either way this must not abort the
+-- migration: the trigger's HTTP call is already exception-guarded, so a missing
+-- extension degrades to "no push" instead of a broken schema.
+do $$
+begin
+  create extension if not exists pg_net with schema extensions;
+exception
+  when others then
+    raise notice 'pg_net not created (enable it in Dashboard -> Database -> Extensions for push fan-out): %', sqlerrm;
+end $$;
 
 create table if not exists public.device_tokens (
   user_id    uuid not null references auth.users on delete cascade,
