@@ -131,7 +131,6 @@ export async function pull(): Promise<{ pulled: number; success: boolean }> {
     if (!data || data.length === 0) {
       const now = new Date().toISOString()
       setLastSync(now)
-      useSyncStore.getState().setLastSync(now)
       return { pulled: 0, success: true }
     }
 

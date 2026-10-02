@@ -121,7 +121,7 @@ async function runSync(): Promise<void> {
   setSyncing(true)
   try {
     const result = await syncAll()
-    if (result.success) {
+    if (result.success && (result.pushed > 0 || result.pulled > 0)) {
       setLastSync(new Date().toISOString())
     }
     setPendingCount(syncQueue.count())
