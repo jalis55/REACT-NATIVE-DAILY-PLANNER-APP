@@ -56,11 +56,13 @@ function hourOf(time: string): number | null {
 
 export default function CalendarScreen() {
   const stackNav = useNavigation<NativeStackNavigationProp<MainStackParamList>>()
-  const { selectedDate, setSelectedDate, tasks, addTask, toggleTask, refresh } = useTasks()
+  const { selectedDate, setSelectedDate, tasks, addTask, updateTask, toggleTask, refresh } =
+    useTasks()
   const meId = useAuthStore((s) => s.user?.id ?? '')
 
   const [filter, setFilter] = useState<'all' | 'mine' | 'shared'>('all')
   const [sheetOpen, setSheetOpen] = useState(false)
+  const [editing, setEditing] = useState<Task | null>(null)
 
   const today = todayKey()
 
@@ -131,9 +133,35 @@ export default function CalendarScreen() {
     setSelectedDate(today)
   }
 
+  const openAdd = () => {
+    setEditing(null)
+    setSheetOpen(true)
+  }
+
+  /** Owners edit their own task in place (the Tasks tab uses the same sheet). */
+  const openEdit = (task: Task) => {
+    setEditing(task)
+    setSheetOpen(true)
+  }
+
+  const closeSheet = () => {
+    setSheetOpen(false)
+    setEditing(null)
+  }
+
+  const submitTask = (title: string, time: string) => {
+    if (editing) {
+      updateTask(editing.id, { title, time })
+    } else {
+      addTask(title, time)
+    }
+    closeSheet()
+  }
+
   const renderBlock = (task: Task) => {
     const tone = toneOf.get(task.id) ?? badgePalette[0]
     const readOnly = isReadOnly(task, meId)
+    const canMutate = editable && !readOnly
     const mine = task.owner_id === meId
     const title = mine || !task.owner_name ? task.title : `${task.title} · ${task.owner_name}`
 
@@ -153,6 +181,18 @@ export default function CalendarScreen() {
           {title || 'Untitled task'}
         </Text>
 
+        {canMutate && (
+          <Pressable
+            onPress={() => openEdit(task)}
+            hitSlop={8}
+            style={styles.blockAction}
+            accessibilityRole="button"
+            accessibilityLabel={`Edit ${task.title}`}
+          >
+            <Ionicons name="pencil" size={14} color={tone.fg} />
+          </Pressable>
+        )}
+
         {readOnly ? (
           <Ionicons name="lock-closed" size={12} color={tone.fg} />
         ) : (
@@ -160,6 +200,7 @@ export default function CalendarScreen() {
             onPress={() => toggleTask(task.id)}
             disabled={!editable}
             hitSlop={8}
+            style={styles.blockAction}
             accessibilityRole="checkbox"
             accessibilityState={{ checked: task.isCompleted }}
             accessibilityLabel={`Toggle ${task.title}`}
@@ -286,18 +327,15 @@ export default function CalendarScreen() {
         </View>
       </ScrollView>
 
-      {editable && <FAB onPress={() => setSheetOpen(true)} />}
+      {editable && <FAB onPress={openAdd} />}
 
       <AddTaskSheet
         visible={sheetOpen}
-        mode="add"
-        initialTitle=""
-        initialTime=""
-        onSubmit={(title, time) => {
-          addTask(title, time)
-          setSheetOpen(false)
-        }}
-        onClose={() => setSheetOpen(false)}
+        mode={editing ? 'edit' : 'add'}
+        initialTitle={editing?.title ?? ''}
+        initialTime={editing?.time ?? ''}
+        onSubmit={submitTask}
+        onClose={closeSheet}
       />
     </View>
   )
@@ -413,4 +451,5 @@ const styles = StyleSheet.create({
   },
   blockText: { flex: 1, fontSize: 13, fontWeight: '700' },
   blockTextDone: { opacity: 0.55, textDecorationLine: 'line-through' },
+  blockAction: { alignItems: 'center', justifyContent: 'center' },
 })
