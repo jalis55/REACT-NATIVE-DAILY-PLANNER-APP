@@ -10,8 +10,12 @@ import {
   getPendingOpsCount,
   getSyncedTasksSince,
   getDb,
+  getDailyTemplates,
+  upsertDailyTemplate,
+  deleteDailyTemplate as removeDailyTemplate,
+  applyDailyTemplates as hydrateDailyTemplates,
 } from '../db/database'
-import type { TaskRow } from '../db/types'
+import type { TaskRow, TemplateRow } from '../db/types'
 import type { Task } from '../types'
 import { uuidv4 } from '../utils/uuid'
 
@@ -167,4 +171,97 @@ export function getLocalChangedSince(ts: string): TaskRow[] {
 export function clearQueueForTask(taskId: string): void {
   const db = getDb()
   db.runSync('DELETE FROM sync_queue WHERE task_id = ?', [taskId])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4: daily default-task templates (local only — not synced to Supabase)
+// ---------------------------------------------------------------------------
+
+export type NewTemplateInput = {
+  title: string
+  taskTime: string
+}
+
+export type TemplateUpdate = Partial<NewTemplateInput & { sortOrder: number }>
+
+/** Sort the template list. */
+export function reorderTemplates(ownerId: string, nextOrder: string[]): void {
+  const db = getDb()
+  db.withTransactionSync(() => {
+    nextOrder.forEach((id, i) => {
+      db.runSync('UPDATE daily_templates SET sort_order = ? WHERE id = ? AND owner_id = ?', [
+        i,
+        id,
+        ownerId,
+      ])
+    })
+  })
+}
+
+export function getTemplates(): TemplateRow[] {
+  return getDailyTemplates(getOwnerId())
+}
+
+export function createTemplate(input: NewTemplateInput): TemplateRow {
+  const ownerId = getOwnerId()
+  const now = nowISO()
+  const id = uuidv4()
+
+  // Next sort slot = append to end.
+  const count = getDb().getFirstSync<{ n: number }>(
+    'SELECT COUNT(*) as n FROM daily_templates WHERE owner_id = ?',
+    [ownerId],
+  )?.n ?? 0
+
+  const template: TemplateRow = {
+    id,
+    owner_id: ownerId,
+    title: input.title.trim(),
+    task_time: input.taskTime,
+    sort_order: count,
+    updated_at: now,
+  }
+  upsertDailyTemplate(template)
+  return template
+}
+
+export function updateTemplate(
+  id: string,
+  patch: TemplateUpdate,
+): TemplateRow | null {
+  const ownerId = getOwnerId()
+  const db = getDb()
+  const existing = db.getFirstSync<TemplateRow>(
+    'SELECT * FROM daily_templates WHERE id = ? AND owner_id = ?',
+    [id, ownerId],
+  )
+  if (!existing) return null
+
+  const now = nowISO()
+  const updated: TemplateRow = {
+    ...existing,
+    title: patch.title?.trim() ?? existing.title,
+    task_time: patch.taskTime ?? existing.task_time,
+    sort_order: patch.sortOrder ?? existing.sort_order,
+    updated_at: now,
+  }
+  upsertDailyTemplate(updated)
+
+  // Existing task rows created from this template are left as-is (they're
+  // independent per-day); future un-hydrated dates pick up the new values.
+  return updated
+}
+
+export function deleteTemplate(id: string): void {
+  removeDailyTemplate(id)
+  // Existing daily task rows created from this template remain as independent
+  // per-day tasks; the template simply won't generate new ones going forward.
+}
+
+/**
+ * Expand templates into real task rows for `date` (if not already applied).
+ * Called during `loadTasks` so defaults appear when the user opens a day.
+ */
+export function applyDailyTemplates(date: string): Task[] {
+  return hydrateDailyTemplates(date, getOwnerId()).map(taskRowToTask)
 }

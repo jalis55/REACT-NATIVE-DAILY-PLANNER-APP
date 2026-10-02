@@ -68,9 +68,17 @@ export function TasksProvider({ children }: { children: ReactNode }) {
     (date: string) => {
       if (!user) return null
       try {
-        const loaded = repository.getTasksForDate(date)
-        setByDate((prev) => ({ ...prev, [date]: loaded }))
-        return loaded
+        // Expand daily default-task templates into real rows for this date
+        // (idempotent — only creates templates not yet applied to this day).
+        const hydrated = repository.applyDailyTemplates(date)
+        const merged = repository.getTasksForDate(date)
+        setByDate((prev) => ({ ...prev, [date]: merged }))
+        if (hydrated.length > 0) {
+          useSyncStore.getState().setPendingCount(
+            useSyncStore.getState().pendingOps + hydrated.length,
+          )
+        }
+        return merged
       } catch (err) {
         console.warn('Failed to load tasks for date:', date, err)
         return null

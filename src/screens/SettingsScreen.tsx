@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
@@ -9,13 +9,17 @@ import {
   Text,
   View,
 } from 'react-native'
+import { useNavigation, useFocusEffect } from '@react-navigation/native'
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { Ionicons } from '@expo/vector-icons'
 import Header from '../components/Header'
 import { useAuthStore } from '../store/authStore'
 import { useSyncStore } from '../store/syncStore'
+import * as repository from '../db/repository'
+import type { TemplateRow } from '../db/types'
+import type { SettingsStackParamList } from '../navigation/types'
 import { colors, radius, spacing } from '../theme'
 
-/** "JD" from "Jane Doe"; falls back to two letters (email) or "?". */
 function initialsOf(name: string | null, email: string | null): string {
   const source = (name ?? email ?? '').trim()
   if (!source) return '?'
@@ -25,6 +29,7 @@ function initialsOf(name: string | null, email: string | null): string {
 }
 
 export default function SettingsScreen() {
+  const navigation = useNavigation<NativeStackNavigationProp<SettingsStackParamList>>()
   const profile = useAuthStore((s) => s.profile)
   const user = useAuthStore((s) => s.user)
   const signOut = useAuthStore((s) => s.signOut)
@@ -32,6 +37,7 @@ export default function SettingsScreen() {
 
   const [loggingOut, setLoggingOut] = useState(false)
   const [avatarFailed, setAvatarFailed] = useState(false)
+  const [templates, setTemplates] = useState<TemplateRow[]>([])
 
   // `profile` is fetched after the session is restored, so fall back to the
   // JWT's user metadata for the first paint.
@@ -41,6 +47,17 @@ export default function SettingsScreen() {
   const displayName = name || email || 'Your account'
   const avatarUrl = profile?.avatar_url ?? null
   const showAvatarImage = !!avatarUrl && !avatarFailed
+
+  const loadTemplates = useCallback(() => {
+    if (!user?.id) return
+    setTemplates(repository.getTemplates())
+  }, [user?.id])
+
+  useFocusEffect(
+    useCallback(() => {
+      loadTemplates()
+    }, [loadTemplates]),
+  )
 
   const confirmLogOut = () => {
     if (loggingOut) return
@@ -63,8 +80,6 @@ export default function SettingsScreen() {
       // Success: the session is gone, so App swaps to the auth stack and this
       // screen unmounts. No navigation call is needed from here.
     } catch {
-      // Still signed in (the stored session couldn't be removed) — stay put
-      // and surface the reason.
       const message = useAuthStore.getState().error ?? 'Something went wrong. Please try again.'
       Alert.alert('Could not log out', message)
     } finally {
@@ -107,6 +122,23 @@ export default function SettingsScreen() {
             ) : null}
           </View>
         </View>
+
+        <Pressable
+          style={({ pressed }) => [styles.manageCard, pressed && styles.pressed]}
+          onPress={() => navigation.navigate('DailyDefaults')}
+          accessibilityRole="button"
+          accessibilityLabel="Daily default tasks"
+        >
+          <View style={styles.manageBody}>
+            <Text style={styles.manageTitle}>Daily default tasks</Text>
+            <Text style={styles.manageSubtitle}>
+              {templates.length > 0
+                ? `${templates.length} default${templates.length === 1 ? '' : 's'} set`
+                : 'No defaults set'}
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={colors.inkSoft} />
+        </Pressable>
 
         <Pressable
           style={({ pressed }) => [
@@ -170,6 +202,21 @@ const styles = StyleSheet.create({
   cardBody: { flex: 1, minWidth: 0, gap: 2 },
   name: { fontSize: 15, fontWeight: '800', color: colors.ink },
   muted: { fontSize: 12, color: colors.inkSoft },
+  manageCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.md,
+    padding: spacing.lg,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  pressed: { opacity: 0.6 },
+  manageBody: { flex: 1, minWidth: 0, gap: 2 },
+  manageTitle: { fontSize: 15, fontWeight: '600', color: colors.ink },
+  manageSubtitle: { fontSize: 12, color: colors.inkSoft },
   logout: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -182,7 +229,6 @@ const styles = StyleSheet.create({
     borderColor: colors.line,
   },
   logoutBusy: { opacity: 0.7 },
-  pressed: { opacity: 0.6 },
   logoutText: { fontSize: 14, fontWeight: '700', color: colors.danger },
   hint: { fontSize: 12, color: colors.inkSoft, textAlign: 'center', lineHeight: 17 },
 })

@@ -1,4 +1,5 @@
 import * as SQLite from 'expo-sqlite'
+import { uuidv4 } from '../utils/uuid'
 import type {
   TaskRow,
   SyncQueueRow,
@@ -6,10 +7,11 @@ import type {
   SyncOp,
   CollabRequestRow,
   CollabRequestStatus,
+  TemplateRow,
 } from './types'
 
 const DB_NAME = 'taskcollab.db'
-const SCHEMA_VERSION = 3
+const SCHEMA_VERSION = 4
 
 let db: SQLite.SQLiteDatabase | null = null
 
@@ -98,6 +100,7 @@ export function initDb(database: SQLite.SQLiteDatabase): void {
   `)
 
   migrateV3(database)
+  migrateV4(database)
 }
 
 /**
@@ -133,6 +136,151 @@ function migrateV3(database: SQLite.SQLiteDatabase): void {
     CREATE INDEX IF NOT EXISTS idx_collab_requests_from_uid ON collab_requests(from_uid);
     CREATE INDEX IF NOT EXISTS idx_tasks_is_shared ON tasks(is_shared);
   `)
+}
+
+/**
+ * Phase 4: daily default-task templates (local only — not synced to Supabase).
+ *
+ * `daily_templates`        — user-authored list of default tasks (title + optional time).
+ * `daily_template_applied` — idempotency log: "template X was expanded into a real
+ *   task row for date Y already." Task ids are real UUIDs (the server `tasks.id`
+ *   column is UUID), so idempotency can't use a deterministic key — it relies on
+ *   this tracking table instead.
+ *
+ *   - Title edits to a default task on a given day don't trigger re-creation.
+ *   - Deleting a default task hides it for that day (soft-delete survives reload);
+ *     the applied row prevents the template from regenerating it. Other dates are
+ *     unaffected and still get a fresh pending row each day.
+ *   - Each day gets its own row, so completion status naturally resets per day.
+ */
+function migrateV4(database: SQLite.SQLiteDatabase): void {
+  database.execSync(`
+    CREATE TABLE IF NOT EXISTS daily_templates (
+      id TEXT PRIMARY KEY NOT NULL,
+      owner_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      task_time TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS daily_template_applied (
+      task_date TEXT NOT NULL,
+      template_id TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      PRIMARY KEY (task_date, template_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_daily_templates_owner ON daily_templates(owner_id);
+  `)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4: daily default-task templates
+// ---------------------------------------------------------------------------
+
+export function getDailyTemplates(ownerId: string): TemplateRow[] {
+  const db = getDb()
+  return db.getAllSync<TemplateRow>(
+    'SELECT * FROM daily_templates WHERE owner_id = ? ORDER BY sort_order ASC, id ASC',
+    [ownerId],
+  )
+}
+
+export function upsertDailyTemplate(template: TemplateRow): void {
+  const db = getDb()
+  db.runSync(
+    `INSERT INTO daily_templates (id, owner_id, title, task_time, sort_order, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       title = excluded.title,
+       task_time = excluded.task_time,
+       sort_order = excluded.sort_order,
+       updated_at = excluded.updated_at`,
+    [
+      template.id,
+      template.owner_id,
+      template.title,
+      template.task_time,
+      template.sort_order,
+      template.updated_at,
+    ],
+  )
+}
+
+export function deleteDailyTemplate(id: string): void {
+  const db = getDb()
+  db.withTransactionSync(() => {
+    db.runSync('DELETE FROM daily_templates WHERE id = ?', [id])
+    db.runSync('DELETE FROM daily_template_applied WHERE template_id = ?', [id])
+  })
+}
+
+/**
+ * Expand every template for `ownerId` into a real task row for `taskDate`.
+ * A template is only expanded when it hasn't already been applied to that date
+ * (tracked in `daily_template_applied`), making this safe to call on every
+ * day-view load. Each created row gets a fresh UUID id and is enqueued for sync
+ * so the default appears in the cloud and on other devices as a normal owned task.
+ *
+ * Returns the list of task rows actually created this call (may be empty).
+ */
+export function applyDailyTemplates(
+  taskDate: string,
+  ownerId: string,
+): TaskRow[] {
+  const db = getDb()
+  const templates = getDailyTemplates(ownerId)
+  if (templates.length === 0) return []
+
+  const now = new Date().toISOString()
+  const created: TaskRow[] = []
+
+  db.withTransactionSync(() => {
+    for (const tpl of templates) {
+      // Idempotency: skip when this template was already expanded for this date.
+      const applied = db.getFirstSync<{ task_id: string }>(
+        'SELECT task_id FROM daily_template_applied WHERE task_date = ? AND template_id = ?',
+        [taskDate, tpl.id],
+      )
+      if (applied) continue
+
+      const taskId = uuidv4()
+      const taskRow: TaskRow = {
+        id: taskId,
+        owner_id: ownerId,
+        title: tpl.title,
+        task_date: taskDate,
+        task_time: tpl.task_time,
+        status: 'pending',
+        is_deleted: 0,
+        is_shared: 0,
+        owner_name: null,
+        updated_at: now,
+        created_at: now,
+      }
+      upsertTask(taskRow)
+      enqueueOp(taskId, 'create', {
+        id: taskId,
+        owner_id: ownerId,
+        title: tpl.title,
+        task_date: taskDate,
+        task_time: tpl.task_time,
+        status: 'pending',
+        updated_at: now,
+      })
+
+      db.runSync(
+        `INSERT OR REPLACE INTO daily_template_applied (task_date, template_id, task_id)
+         VALUES (?, ?, ?)`,
+        [taskDate, tpl.id, taskId],
+      )
+
+      created.push(taskRow)
+    }
+  })
+
+  return created
 }
 
 export function getAllTasks(date: string): TaskRow[] {
@@ -366,6 +514,8 @@ export function clearLocalData(): void {
     DELETE FROM sync_queue;
     DELETE FROM task_collaborators;
     DELETE FROM collab_requests;
+    DELETE FROM daily_templates;
+    DELETE FROM daily_template_applied;
     UPDATE last_sync SET value = '1970-01-01T00:00:00.000Z' WHERE key = 'last_sync_at';
   `)
 }

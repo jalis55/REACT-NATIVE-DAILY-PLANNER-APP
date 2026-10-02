@@ -54,3 +54,13 @@ export type CollabRequestRow = {
   status: CollabRequestStatus
   created_at: string
 }
+
+export type TemplateRow = {
+  id: string
+  owner_id: string
+  title: string
+  /** "HH:MM" or '' for all-day (matches task.task_time convention). */
+  task_time: string
+  sort_order: number
+  updated_at: string
+}

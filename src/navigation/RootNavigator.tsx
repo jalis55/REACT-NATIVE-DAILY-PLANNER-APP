@@ -13,8 +13,13 @@ import CalendarScreen from '../screens/CalendarScreen'
 import InboxScreen from '../screens/InboxScreen'
 import SettingsScreen from '../screens/SettingsScreen'
 import TaskDetailScreen from '../screens/TaskDetailScreen'
+import DailyDefaultsScreen from '../screens/DailyDefaultsScreen'
 import SearchUsersScreen from '../screens/SearchUsersScreen'
-import type { RootTabParamList, MainStackParamList } from './types'
+import type {
+  RootTabParamList,
+  MainStackParamList,
+  SettingsStackParamList,
+} from './types'
 import { useCollabStore } from '../store/collabStore'
 import { colors } from '../theme'
 
@@ -68,6 +73,21 @@ function TabBar({ state, navigation }: BottomTabBarProps) {
 
 const Tab = createBottomTabNavigator<RootTabParamList>()
 const Stack = createNativeStackNavigator<MainStackParamList>()
+const SettingsStack = createNativeStackNavigator<SettingsStackParamList>()
+
+/**
+ * Nested stack inside the Settings tab. Pushing DailyDefaults here (instead of
+ * onto the root stack) keeps the custom bottom TabBar visible above it, so it
+ * behaves like every other tab-level screen.
+ */
+function SettingsStackScreen() {
+  return (
+    <SettingsStack.Navigator screenOptions={{ headerShown: false }}>
+      <SettingsStack.Screen name="SettingsHome" component={SettingsScreen} />
+      <SettingsStack.Screen name="DailyDefaults" component={DailyDefaultsScreen} />
+    </SettingsStack.Navigator>
+  )
+}
 
 function RootTabs() {
   return (
@@ -78,7 +98,7 @@ function RootTabs() {
       <Tab.Screen name="Today" component={TodayScreen} />
       <Tab.Screen name="Calendar" component={CalendarScreen} />
       <Tab.Screen name="Inbox" component={InboxScreen} />
-      <Tab.Screen name="Settings" component={SettingsScreen} />
+      <Tab.Screen name="Settings" component={SettingsStackScreen} />
     </Tab.Navigator>
   )
 }
@@ -86,8 +106,9 @@ function RootTabs() {
 export default function RootNavigator() {
   return (
     <NavigationContainer>
-      {/* Phase 3: stack wrapper so TaskDetail / SearchUsers can be pushed
-          on top of the tabs (tabs themselves are unchanged). */}
+      {/* Root stack sits ABOVE the tabs. Only full-screen (modal-like) routes
+          live here. Anything that should keep the tab bar goes inside a tab's
+          own nested stack (see SettingsStackScreen). */}
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         <Stack.Screen name="Tabs" component={RootTabs} />
         <Stack.Screen name="TaskDetail" component={TaskDetailScreen} />
