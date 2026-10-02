@@ -66,22 +66,13 @@ export const useAuthStore = create<AuthState & AuthActions>()((set, get) => ({
   },
 
   signOut: async () => {
-    set({ error: null })
     try {
       const { error } = await supabase.auth.signOut()
-      if (error) {
-        console.warn('authStore: remote sign-out failed:', error.message)
-      }
-      const { data } = await supabase.auth.getSession()
-      if (data.session) {
-        const message = 'Could not log out. Check your connection and try again.'
-        set({ error: message })
-        throw new Error(message)
-      }
-      set({ session: null, user: null, profile: null })
+      if (error) throw error
     } catch (e) {
-      if (!get().error) set({ error: toFriendly(e) })
-      throw e
+      set({ error: toFriendly(e) })
+    } finally {
+      set({ session: null, user: null, profile: null })
     }
   },
 
@@ -133,14 +124,18 @@ supabase.auth.onAuthStateChange(async (_event, session) => {
   useAuthStore.setState({ session, user })
   if (user) {
     void useAuthStore.getState().fetchProfile()
-    return
+  } else {
+    useAuthStore.setState({ profile: null })
   }
-  useAuthStore.setState({ profile: null })
 })
 
 supabase.auth.getSession().then(({ data: { session } }) => {
   const user = session?.user ?? null
-  useAuthStore.setState({ session, user, loading: false })
+  useAuthStore.setState({
+    session,
+    user,
+    loading: false,
+  })
   if (user) {
     void useAuthStore.getState().fetchProfile()
   }

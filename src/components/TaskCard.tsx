@@ -8,10 +8,12 @@ type Props = {
   task: Task
   index: number
   editable: boolean
+  readOnly: boolean
   onToggle: () => void
   onEdit: () => void
   onDelete: () => void
-  /** Open the TaskDetail screen for this task. */
+  onShare: () => void
+  /** Open the TaskDetail screen for this task (Phase 3). */
   onOpen: () => void
 }
 
@@ -19,14 +21,18 @@ export default function TaskCard({
   task,
   index,
   editable,
+  readOnly,
   onToggle,
   onEdit,
   onDelete,
+  onShare,
   onOpen,
 }: Props) {
   const label = splitTimeLabel(task.time)
   const tone = badgePalette[index % badgePalette.length]
-  const canMutate = editable
+  // Mutating controls (edit/delete/share/toggle) require ownership AND a
+  // non-past date. RLS is the real enforcement; isReadOnly is UI-only.
+  const canMutate = editable && !readOnly
 
   return (
     <Pressable
@@ -54,6 +60,15 @@ export default function TaskCard({
           {task.title || 'Untitled task'}
         </Text>
 
+        {readOnly && task.owner_name ? (
+          <View style={styles.ownerBadge}>
+            <Ionicons name="lock-closed" size={11} color={colors.brandStrong} />
+            <Text style={styles.ownerBadgeText} numberOfLines={1}>
+              {task.owner_name}
+            </Text>
+          </View>
+        ) : null}
+
         <View style={styles.actions}>
           {canMutate && (
             <Pressable
@@ -75,25 +90,25 @@ export default function TaskCard({
               <Ionicons name="trash-outline" size={15} color={colors.muted} />
             </Pressable>
           )}
-          {!editable && (
+          {canMutate && (
+            <Pressable
+              onPress={onShare}
+              style={styles.iconBtn}
+              accessibilityRole="button"
+              accessibilityLabel={`Share ${task.title}`}
+            >
+              <Ionicons name="people-outline" size={15} color={colors.muted} />
+            </Pressable>
+          )}
+          {readOnly && !task.owner_name ? (
             <View style={styles.lockRow}>
               <Ionicons name="lock-closed" size={13} color={colors.muted} />
             </View>
-          )}
+          ) : null}
         </View>
       </View>
 
-      {editable ? (
-        <Pressable
-          onPress={onToggle}
-          disabled={!editable}
-          accessibilityRole="checkbox"
-          accessibilityState={{ checked: task.isCompleted }}
-          style={[styles.check, task.isCompleted ? styles.checkOn : styles.checkOff]}
-        >
-          {task.isCompleted && <Ionicons name="checkmark" size={16} color="#FFFFFF" />}
-        </Pressable>
-      ) : (
+      {readOnly ? (
         <View
           accessibilityRole="checkbox"
           accessibilityState={{ checked: task.isCompleted }}
@@ -105,6 +120,16 @@ export default function TaskCard({
             <Text style={styles.staticCheck}>⬜</Text>
           )}
         </View>
+      ) : (
+        <Pressable
+          onPress={onToggle}
+          disabled={!editable}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: task.isCompleted }}
+          style={[styles.check, task.isCompleted ? styles.checkOn : styles.checkOff]}
+        >
+          {task.isCompleted && <Ionicons name="checkmark" size={16} color="#FFFFFF" />}
+        </Pressable>
       )}
     </Pressable>
   )
@@ -134,6 +159,18 @@ const styles = StyleSheet.create({
   body: { flex: 1, minWidth: 0 },
   title: { fontSize: 16, fontWeight: '700', color: colors.ink },
   titleDone: { color: colors.muted, textDecorationLine: 'line-through' },
+  ownerBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 4,
+    marginTop: 4,
+    backgroundColor: colors.brandSoft,
+    borderRadius: radius.pill,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  ownerBadgeText: { fontSize: 11, fontWeight: '700', color: colors.brandStrong, maxWidth: 180 },
   actions: { flexDirection: 'row', alignItems: 'center', marginTop: 6, marginLeft: -6 },
   iconBtn: {
     width: 32,

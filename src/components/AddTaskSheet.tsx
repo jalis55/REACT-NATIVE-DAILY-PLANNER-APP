@@ -47,7 +47,7 @@ export default function AddTaskSheet({
   const canSubmit = title.trim().length > 0 || time.length > 0
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose}>
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -100,16 +100,26 @@ export default function AddTaskSheet({
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: 'rgba(16,25,15,0.4)', justifyContent: 'flex-end' },
-  kav: { width: '100%' },
+  backdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(16,25,15,0.45)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.xl,
+  },
+  kav: { width: '100%', alignItems: 'center' },
   sheet: {
+    width: '100%',
+    maxWidth: 400,
     backgroundColor: colors.surface,
-    borderTopLeftRadius: radius.lg,
-    borderTopRightRadius: radius.lg,
+    borderRadius: radius.lg,
     paddingHorizontal: spacing.xl,
     paddingTop: spacing.md,
-    paddingBottom: spacing.xxl,
+    paddingBottom: spacing.xl,
     gap: spacing.md,
+    borderWidth: 1,
+    borderColor: colors.line,
   },
   handle: {
     alignSelf: 'center',

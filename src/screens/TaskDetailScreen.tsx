@@ -1,12 +1,12 @@
 import { useCallback, useState } from 'react'
-import { Pressable, ScrollView, StyleSheet, Text, View, Alert } from 'react-native'
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { Ionicons } from '@expo/vector-icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { useTasks } from '../store/TasksContext'
+import * as repository from '../db/repository'
+import { useAuthStore } from '../store/authStore'
 import { isReadOnly } from '../lib/isReadOnly'
-import * as tasksApi from '../lib/tasksApi'
 import type { Task } from '../types'
 import type { MainStackParamList } from '../navigation/types'
 import { colors, radius, spacing } from '../theme'
@@ -17,56 +17,28 @@ export default function TaskDetailScreen() {
   const route = useRoute<RouteProp<MainStackParamList, 'TaskDetail'>>()
   const { taskId } = route.params
   const insets = useSafeAreaInsets()
-  const { refresh, deleteTask } = useTasks()
+  const user = useAuthStore((s) => s.user)
   const [task, setTask] = useState<Task | null>(null)
   const [loaded, setLoaded] = useState(false)
-  const [loadingAction, setLoadingAction] = useState(false)
 
-  const readOnly = task ? isReadOnly(task) : false
+  // Same gating as TaskCard: static ✅/⬜, no edit/delete/alarm controls,
+  // 🔒 badge with the owner's name. UI-only — RLS enforces at the DB layer.
+  const meId = user?.id ?? ''
+  const readOnly = task ? isReadOnly(task, meId) : false
 
   useFocusEffect(
     useCallback(() => {
-      let cancelled = false
-      const load = async () => {
-        try {
-          const fetched = await tasksApi.fetchTask(taskId)
-          if (!cancelled) {
-            setTask(fetched)
-            setLoaded(true)
-          }
-        } catch (err) {
-          if (!cancelled) {
-            setLoaded(true)
-            console.warn('Failed to load task:', err)
-          }
-        }
-      }
-      void load()
-      return () => {
-        cancelled = true
-      }
+      // Offline-first: the task lives in the local DB.
+      setTask(repository.getTask(taskId))
+      setLoaded(true)
     }, [taskId]),
   )
 
-  const confirmDelete = () => {
+  const isOwner = !!task && !!user && task.owner_id === user.id && !readOnly
+
+  const openShare = () => {
     if (!task) return
-    Alert.alert('Delete task?', `Remove "${task.title || 'Untitled task'}"?`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          setLoadingAction(true)
-          try {
-            await deleteTask(task.id)
-            refresh()
-            navigation.goBack()
-          } finally {
-            setLoadingAction(false)
-          }
-        },
-      },
-    ])
+    navigation.navigate('SearchUsers', { taskId: task.id })
   }
 
   return (
@@ -81,18 +53,7 @@ export default function TaskDetailScreen() {
           <Ionicons name="chevron-back" size={22} color={colors.ink} />
         </Pressable>
         <Text style={styles.headerTitle}>Task</Text>
-        {task && !readOnly && (
-          <Pressable
-            onPress={confirmDelete}
-            style={styles.backBtn}
-            accessibilityRole="button"
-            accessibilityLabel="Delete task"
-            disabled={loadingAction}
-          >
-            <Ionicons name="trash-outline" size={22} color={colors.danger} />
-          </Pressable>
-        )}
-        {!task && <View style={styles.backBtn} />}
+        <View style={styles.backBtn} />
       </View>
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
@@ -119,7 +80,7 @@ export default function TaskDetailScreen() {
 
               <View style={styles.metaRow}>
                 <Text style={styles.staticGlyph}>
-                  {readOnly ? '✅' : ''}
+                  {readOnly ? (task.isCompleted ? '✅' : '⬜') : ''}
                 </Text>
                 <Ionicons
                   name={task.isCompleted ? 'checkmark-circle' : 'ellipse-outline'}
@@ -130,7 +91,34 @@ export default function TaskDetailScreen() {
                   {task.isCompleted ? 'Completed' : 'Pending'}
                 </Text>
               </View>
+
+              {task.is_shared && (
+                <View style={styles.ownerBadge}>
+                  <Ionicons name="lock-closed" size={13} color={colors.brandStrong} />
+                  <Text style={styles.ownerBadgeText}>
+                    Shared by {task.owner_name ?? 'another user'}
+                  </Text>
+                </View>
+              )}
             </View>
+
+            {isOwner && (
+              <Pressable
+                style={({ pressed }) => [styles.shareBtn, pressed && styles.shareBtnPressed]}
+                onPress={openShare}
+                accessibilityRole="button"
+                accessibilityLabel="Share this task"
+              >
+                <Ionicons name="people-outline" size={18} color={colors.brandStrong} />
+                <Text style={styles.shareText}>Share with someone</Text>
+              </Pressable>
+            )}
+
+            {task.is_shared && (
+              <Text style={styles.readOnlyNote}>
+                Shared tasks are read-only on this device.
+              </Text>
+            )}
           </>
         )}
       </ScrollView>
@@ -171,6 +159,31 @@ const styles = StyleSheet.create({
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   staticGlyph: { fontSize: 14 },
   metaText: { fontSize: 14, fontWeight: 600, color: colors.ink },
+  ownerBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    alignSelf: 'flex-start',
+    backgroundColor: colors.brandSoft,
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+  },
+  ownerBadgeText: { fontSize: 12, fontWeight: 700, color: colors.brandStrong },
+  shareBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
+    height: 52,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  shareBtnPressed: { opacity: 0.7 },
+  shareText: { fontSize: 15, fontWeight: 700, color: colors.brandStrong },
+  readOnlyNote: { fontSize: 12, fontWeight: 600, color: colors.inkSoft, textAlign: 'center' },
   missing: {
     borderRadius: radius.lg,
     borderWidth: 1,

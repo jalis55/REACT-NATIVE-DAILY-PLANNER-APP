@@ -79,6 +79,21 @@ export function splitTimeLabel(time: string): { time: string; period: string } |
   }
 }
 
+export function formatSyncTime(ts: string): string {
+  const input = new Date(ts)
+  const now = new Date()
+  const diffMs = now.getTime() - input.getTime()
+  const diffMin = Math.floor(diffMs / 60000)
+
+  if (diffMin < 1) return 'just now'
+  if (diffMin < 2) return '1 min ago'
+  if (diffMin < 60) return `${diffMin} mins ago`
+  const diffHours = Math.floor(diffMin / 60)
+  if (diffHours < 24) return `${diffHours} hour${diffHours === 1 ? '' : 's'} ago`
+  const diffDays = Math.floor(diffHours / 24)
+  return `${diffDays} day${diffDays === 1 ? '' : 's'} ago`
+}
+
 /** "14:30" -> "2:30 PM" ('' when empty). */
 export function formatTimeAmPm(time: string): string {
   const parts = splitTimeLabel(time)

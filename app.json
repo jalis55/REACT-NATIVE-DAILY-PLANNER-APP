@@ -14,7 +14,8 @@
           "style": "dark"
         }
       ],
-      "expo-font"
+      "expo-font",
+      "expo-sqlite"
     ],
     "ios": {
       "supportsTablet": true,
