@@ -44,6 +44,16 @@ export function parseDateKey(key: string): Date {
   return new Date(y, m - 1, d)
 }
 
+/** "Thursday, Oct 2" — short weekday + abbreviated month + day. */
+export function formatDayShort(key: string): string {
+  const dt = parseDateKey(key)
+  const monthsShort = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ]
+  return `${WEEKDAYS[dt.getDay()]}, ${monthsShort[dt.getMonth()]} ${dt.getDate()}`
+}
+
 /** "Thursday, October 1" */
 export function formatDateLabel(key: string): string {
   const dt = parseDateKey(key)

@@ -1,281 +1,475 @@
-import { useCallback, useMemo, useState } from 'react'
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { useCallback, useMemo } from 'react'
+import { useWindowDimensions, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
-import { useFocusEffect, useNavigation } from '@react-navigation/native'
+import { useFocusEffect } from '@react-navigation/native'
 import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs'
-import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
-import Header from '../components/Header'
 import SyncBanner from '../components/SyncBanner'
-import TaskCard from '../components/TaskCard'
-import { FilterChips } from './TodayScreen'
+import FAB from '../components/FAB'
 import { useTasks } from '../store/TasksContext'
-import { useAuthStore } from '../store/authStore'
 import { syncAll } from '../services/syncService'
-import { isReadOnly } from '../lib/isReadOnly'
 import { colors, radius, spacing } from '../theme'
 import {
   dateKey,
-  daysInMonth,
-  firstWeekday,
-  formatDateLabel,
+  formatDayShort,
   formatMonthLabel,
+  parseDateKey,
   todayKey,
   weekdaysShort,
 } from '../utils/date'
-import type { MainStackParamList, RootTabParamList } from '../navigation/types'
+import type { RootTabParamList } from '../navigation/types'
 
 type Props = BottomTabScreenProps<RootTabParamList, 'Calendar'>
 
-export default function CalendarScreen({ navigation }: Props) {
-  const { selectedDate, setSelectedDate, tasks, toggleTask, deleteTask, refresh } = useTasks()
-  const meId = useAuthStore((s) => s.user?.id ?? '')
-  const stackNav = useNavigation<NativeStackNavigationProp<MainStackParamList>>()
-  const [filter, setFilter] = useState<'all' | 'mine' | 'shared'>('all')
+type CalendarEvent = {
+  id: string
+  time: string
+  title: string
+  completed: boolean
+  category: 'purple' | 'orange'
+}
 
-  const visibleTasks = useMemo(() => {
-    const dayTasks = tasks.filter((t) => t.date === selectedDate)
-    if (filter === 'mine') return dayTasks.filter((t) => t.owner_id === meId)
-    if (filter === 'shared') return dayTasks.filter((t) => t.owner_id !== meId)
-    return dayTasks
-  }, [tasks, selectedDate, filter, meId])
+const MOCK_EVENTS: CalendarEvent[] = [
+  { id: '1', time: '09:00', title: 'Morning standup', completed: true, category: 'orange' },
+  { id: '2', time: '13:30', title: 'Zoom Figma Class', completed: false, category: 'purple' },
+  { id: '3', time: '15:00', title: 'Design Team Sync', completed: true, category: 'orange' },
+]
+
+const HOUR_HEIGHT = 60
+const TIMELINE_START_HOUR = 12
+const TIMELINE_END_HOUR = 20
+const TIME_COLUMN_WIDTH = 56
+const EVENT_GUTTER = 8
+
+const EVENT_COLORS: Record<CalendarEvent['category'], { bg: string; border: string }> = {
+  purple: { bg: '#EDE9FE', border: '#7C3AED' },
+  orange: { bg: '#FFEDD5', border: '#EA580C' },
+}
+
+type PositionedEvent = CalendarEvent & {
+  top: number
+  height: number
+  leftPx: number
+  widthPx: number
+}
+
+function weekStart(dateStr: string): Date {
+  const dt = parseDateKey(dateStr)
+  const d = new Date(dt)
+  d.setHours(0, 0, 0, 0)
+  d.setDate(d.getDate() - d.getDay())
+  return d
+}
+
+function addDays(dateStr: string, days: number): string {
+  const d = parseDateKey(dateStr)
+  d.setDate(d.getDate() + days)
+  return dateKey(d.getFullYear(), d.getMonth(), d.getDate())
+}
+
+function timeToY(time: string): number {
+  const [h, m] = time.split(':').map(Number)
+  return ((h - TIMELINE_START_HOUR) * 60 + m) * (HOUR_HEIGHT / 60)
+}
+
+function formatTimeLabel(time: string): string {
+  const [h, m] = time.split(':').map(Number)
+  const period = h >= 12 ? 'PM' : 'AM'
+  const displayH = h % 12 || 12
+  return `${displayH}:${String(m).padStart(2, '0')} ${period}`
+}
+
+function layoutEvents(events: CalendarEvent[], contentWidth: number): PositionedEvent[] {
+  const layouted = events.map((e) => ({
+    ...e,
+    top: timeToY(e.time),
+    height: HOUR_HEIGHT,
+    leftPx: 0,
+    widthPx: contentWidth,
+  }))
+
+  const clusters: number[][] = []
+  for (let i = 0; i < layouted.length; i++) {
+    let added = false
+    for (const cluster of clusters) {
+      const overlaps = cluster.some(
+        (j) =>
+          layouted[i].top < layouted[j].top + layouted[j].height &&
+          layouted[j].top < layouted[i].top + layouted[i].height,
+      )
+      if (overlaps) {
+        cluster.push(i)
+        added = true
+        break
+      }
+    }
+    if (!added) clusters.push([i])
+  }
+
+  for (const cluster of clusters) {
+    if (cluster.length > 1) {
+      const slotWidth = (contentWidth - EVENT_GUTTER * (cluster.length - 1)) / cluster.length
+      cluster.forEach((idx, order) => {
+        layouted[idx].widthPx = slotWidth
+        layouted[idx].leftPx = order * (slotWidth + EVENT_GUTTER)
+      })
+    }
+  }
+
+  return layouted
+}
+
+export default function CalendarScreen(_props: Props) {
+  const { selectedDate, setSelectedDate } = useTasks()
+  const { width: screenWidth } = useWindowDimensions()
 
   useFocusEffect(
     useCallback(() => {
       void syncAll()
-      refresh()
-    }, [refresh]),
+    }, []),
   )
-  const [cursor, setCursor] = useState(() => {
-    const [y, m] = selectedDate.split('-').map(Number)
-    return { year: y, month: m - 1 }
-  })
 
   const today = todayKey()
 
-  const cells = useMemo(() => {
-    const lead = firstWeekday(cursor.year, cursor.month)
-    const total = daysInMonth(cursor.year, cursor.month)
-    const out: (number | null)[] = []
-    for (let i = 0; i < lead; i += 1) out.push(null)
-    for (let d = 1; d <= total; d += 1) out.push(d)
-    return out
-  }, [cursor])
-
-  const shiftMonth = (delta: number) => {
-    setCursor((c) => {
-      const dt = new Date(c.year, c.month + delta, 1)
-      return { year: dt.getFullYear(), month: dt.getMonth() }
+  const weekDates = useMemo(() => {
+    const start = weekStart(selectedDate)
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(start)
+      d.setDate(start.getDate() + i)
+      return d
     })
+  }, [selectedDate])
+
+  const selectedDateObj = useMemo(() => parseDateKey(selectedDate), [selectedDate])
+  const dayInfo = formatDayShort(selectedDate)
+  const monthLabel = formatMonthLabel(selectedDateObj.getFullYear(), selectedDateObj.getMonth())
+
+  const shiftWeek = (delta: number) => {
+    setSelectedDate(addDays(selectedDate, delta * 7))
   }
 
-  const goToday = () => {
-    const [y, m] = today.split('-').map(Number)
-    setCursor({ year: y, month: m - 1 })
+  const goToToday = () => {
+    setSelectedDate(today)
   }
 
-  const pick = (day: number) => {
-    const key = dateKey(cursor.year, cursor.month, day)
-    if (key < today) return
+  const pickDate = (date: Date) => {
+    const key = dateKey(date.getFullYear(), date.getMonth(), date.getDate())
     setSelectedDate(key)
-    navigation.navigate('Today')
   }
+
+  const timeLabels = useMemo(() => {
+    return Array.from({ length: TIMELINE_END_HOUR - TIMELINE_START_HOUR + 1 }, (_, i) => {
+      const h = TIMELINE_START_HOUR + i
+      return { hour: h, label: h === 12 ? '12 PM' : `${h - 12} PM` }
+    })
+  }, [])
+
+  const timelineHeight = timeLabels.length * HOUR_HEIGHT
+  const contentWidth = screenWidth - TIME_COLUMN_WIDTH - spacing.lg * 2
+  const positionedEvents = useMemo(
+    () => layoutEvents(MOCK_EVENTS, contentWidth),
+    [contentWidth],
+  )
 
   return (
     <View style={styles.screen}>
       <SyncBanner />
-      <Header />
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <View style={styles.section}>
-          <Text style={styles.eyebrow}>YOUR SCHEDULE</Text>
-          <Text style={styles.h2}>Pick a day</Text>
-          <Text style={styles.sub}>Tap a date to open its task list.</Text>
+      <View style={styles.headerSection}>
+        <Text style={styles.eyebrow}>YOUR SCHEDULE</Text>
+        <Text style={styles.monthLabel}>{monthLabel}</Text>
+        <Text style={styles.dayInfo}>
+          {dayInfo} · {MOCK_EVENTS.length} plans
+        </Text>
+
+        <View style={styles.headerActions}>
+          <Pressable
+            style={({ pressed }) => [styles.pillBtn, pressed && styles.pressed]}
+            onPress={goToToday}
+            accessibilityRole="button"
+            accessibilityLabel="Go to today"
+          >
+            <Text style={styles.pillText}>Today</Text>
+          </Pressable>
+          <Pressable
+            style={({ pressed }) => [styles.pillBtn, pressed && styles.pressed]}
+            onPress={() => shiftWeek(-1)}
+            accessibilityRole="button"
+            accessibilityLabel="Previous week"
+          >
+            <Ionicons name="chevron-back" size={18} color={colors.inkSoft} />
+          </Pressable>
+          <Pressable
+            style={({ pressed }) => [styles.pillBtn, pressed && styles.pressed]}
+            onPress={() => shiftWeek(1)}
+            accessibilityRole="button"
+            accessibilityLabel="Next week"
+          >
+            <Ionicons name="chevron-forward" size={18} color={colors.inkSoft} />
+          </Pressable>
+        </View>
+      </View>
+
+      <View style={styles.dayStrip}>
+        <View style={styles.weekdayRow}>
+          {weekdaysShort().map((d) => (
+            <Text key={d} style={styles.weekday}>
+              {d.toUpperCase()}
+            </Text>
+          ))}
         </View>
 
-        <FilterChips filter={filter} onChange={setFilter} />
-
-        <View style={styles.card}>
-          <View style={styles.head}>
-            <Pressable
-              onPress={() => shiftMonth(-1)}
-              style={styles.navBtn}
-              accessibilityLabel="Previous month"
-            >
-              <Ionicons name="chevron-back" size={18} color={colors.inkSoft} />
-            </Pressable>
-
-            <Text style={styles.month}>{formatMonthLabel(cursor.year, cursor.month)}</Text>
-
-            <View style={styles.headRight}>
-              <Pressable onPress={goToday} style={styles.todayBtn}>
-                <Text style={styles.todayText}>TODAY</Text>
-              </Pressable>
+        <View style={styles.dateRow}>
+          {weekDates.map((date) => {
+            const key = dateKey(date.getFullYear(), date.getMonth(), date.getDate())
+            const isSelected = key === selectedDate
+            const isToday = key === today
+            const isPast = key < today
+            return (
               <Pressable
-                onPress={() => shiftMonth(1)}
-                style={styles.navBtn}
-                accessibilityLabel="Next month"
+                key={key}
+                onPress={() => pickDate(date)}
+                disabled={isPast}
+                style={[
+                  styles.dateCell,
+                  isSelected && styles.dateSelected,
+                  isToday && !isSelected && styles.dateToday,
+                  isPast && styles.datePast,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={formatDayShort(key)}
               >
-                <Ionicons name="chevron-forward" size={18} color={colors.inkSoft} />
-              </Pressable>
-            </View>
-          </View>
-
-          <View style={styles.weekRow}>
-            {weekdaysShort().map((d) => (
-              <Text key={d} style={styles.weekday}>
-                {d}
-              </Text>
-            ))}
-          </View>
-
-          <View style={styles.grid}>
-            {cells.map((day, i) => {
-              if (day === null) return <View key={`empty-${i}`} style={styles.cell} />
-              const key = dateKey(cursor.year, cursor.month, day)
-              const isSelected = key === selectedDate
-              const isToday = key === today
-              const isPast = key < today
-              return (
-                <Pressable
-                  key={key}
-                  disabled={isPast}
-                  onPress={() => pick(day)}
+                <Text
                   style={[
-                    styles.cell,
-                    styles.dayBtn,
-                    isSelected && styles.daySelected,
-                    isToday && !isSelected && styles.dayToday,
-                    isPast && styles.dayPast,
+                    styles.dateText,
+                    isSelected && styles.dateTextSelected,
+                    isToday && !isSelected && styles.dateTextToday,
+                    isPast && styles.dateTextPast,
                   ]}
                 >
-                  <Text
-                    style={[
-                      styles.dayText,
-                      isSelected && styles.dayTextSelected,
-                      isToday && !isSelected && styles.dayTextToday,
-                      isPast && styles.dayTextPast,
-                    ]}
-                  >
-                    {day}
-                  </Text>
-                  {isToday && !isSelected && <View style={styles.todayDot} />}
-                </Pressable>
-              )
-            })}
-
-            <View style={styles.dayTasks}>
-              <Text style={styles.dayTasksTitle}>
-                {selectedDate === today ? 'Today' : formatDateLabel(selectedDate)}
-              </Text>
-              {visibleTasks.length === 0 ? (
-                <Text style={styles.dayTasksEmpty}>
-                  {filter === 'shared'
-                    ? 'No tasks shared with you for this day yet.'
-                    : 'No tasks for this day yet.'}
+                  {date.getDate()}
                 </Text>
-              ) : (
-                <View style={styles.dayTasksList}>
-                  {visibleTasks.map((task, index) => {
-                    const ro = isReadOnly(task, meId)
-                    return (
-                      <TaskCard
-                        key={task.id}
-                        task={task}
-                        index={index}
-                        editable={selectedDate >= today}
-                        readOnly={ro}
-                        onToggle={() => toggleTask(task.id)}
-                        onEdit={() => {}}
-                        onDelete={() => deleteTask(task.id)}
-                        onShare={() => {
-                          if (ro) return
-                          stackNav.navigate('SearchUsers', { taskId: task.id })
-                        }}
-                        onOpen={() => stackNav.navigate('TaskDetail', { taskId: task.id })}
-                      />
-                    )
-                  })}
-                </View>
-              )}
-            </View>
-          </View>
+                {(isSelected || (isToday && !isSelected)) && (
+                  <View style={[styles.eventDot, isSelected && styles.eventDotSelected]} />
+                )}
+              </Pressable>
+            )
+          })}
+        </View>
+      </View>
+
+      <ScrollView
+        style={styles.timelineScroll}
+        contentContainerStyle={[styles.timelineContent, { height: timelineHeight }]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.timelineGrid}>
+          {timeLabels.map((label, i) => {
+            const top = i * HOUR_HEIGHT
+            return (
+              <View key={label.hour} style={[styles.timeRow, { top }]}>
+                <Text style={styles.timeLabel}>{label.label}</Text>
+                <View style={styles.timeLine} />
+              </View>
+            )
+          })}
+
+          {positionedEvents.map((e) => {
+            const ec = EVENT_COLORS[e.category]
+            return (
+              <View
+                key={e.id}
+                style={[
+                  styles.eventCard,
+                  {
+                    top: e.top,
+                    height: e.height,
+                    left: TIME_COLUMN_WIDTH + EVENT_GUTTER / 2 + e.leftPx,
+                    width: e.widthPx,
+                    borderLeftColor: ec.border,
+                    backgroundColor: ec.bg,
+                  },
+                ]}
+              >
+                <Text
+                  style={[styles.eventTitle, e.completed && styles.eventTitleDone]}
+                >
+                  {e.title}
+                </Text>
+                <Text style={styles.eventTime}>
+                  {formatTimeLabel(e.time)} · {e.completed ? 'Done' : 'Upcoming'}
+                </Text>
+              </View>
+            )
+          })}
         </View>
       </ScrollView>
+
+      <FAB onPress={() => {}} />
     </View>
   )
 }
 
-const CELL = `${100 / 7}%`
-
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.app },
-  content: { padding: spacing.lg, paddingBottom: 60, gap: spacing.xl },
-  section: { gap: 6 },
-  eyebrow: { fontSize: 11, fontWeight: '700', letterSpacing: 1.6, color: colors.inkSoft },
-  h2: { fontSize: 24, fontWeight: '800', letterSpacing: -0.4, color: colors.ink },
-  sub: { fontSize: 13, color: colors.inkSoft },
-  card: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.line,
-    padding: spacing.md,
+  screen: {
+    flex: 1,
+    backgroundColor: colors.app,
   },
-  head: {
+  eyebrow: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1.6,
+    color: colors.inkSoft,
+  },
+  headerSection: {
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.lg,
+    paddingBottom: spacing.md,
+    gap: spacing.xs,
+  },
+  monthLabel: {
+    fontSize: 24,
+    fontWeight: '800',
+    letterSpacing: -0.5,
+    color: colors.ink,
+  },
+  dayInfo: {
+    fontSize: 13,
+    color: colors.inkSoft,
+  },
+  headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: spacing.md,
+    gap: spacing.xs,
+    alignSelf: 'flex-end',
   },
-  headRight: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
-  navBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: radius.sm,
-    backgroundColor: colors.app,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  month: { fontSize: 15, fontWeight: '700', color: colors.ink },
-  todayBtn: {
-    height: 40,
+  pillBtn: {
+    height: 36,
     paddingHorizontal: spacing.md,
-    borderRadius: radius.sm,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.line,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  todayText: { fontSize: 11, fontWeight: '700', letterSpacing: 1, color: colors.brandStrong },
-  weekRow: { flexDirection: 'row' },
+  pressed: { opacity: 0.7 },
+  pillText: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1,
+    color: colors.inkSoft,
+  },
+  dayStrip: {
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.sm,
+    gap: 4,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.line,
+  },
+  weekdayRow: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+  },
   weekday: {
-    width: CELL,
+    flex: 1,
     textAlign: 'center',
-    paddingBottom: 8,
     fontSize: 10,
     fontWeight: '700',
     letterSpacing: 0.6,
     textTransform: 'uppercase',
     color: colors.muted,
   },
-  grid: { flexDirection: 'row', flexWrap: 'wrap' },
-  cell: { width: CELL, height: 44, alignItems: 'center', justifyContent: 'center' },
-  dayBtn: { borderRadius: radius.sm },
-  daySelected: { backgroundColor: colors.brand },
-  dayToday: { backgroundColor: colors.brandSoft },
-  dayPast: { opacity: 0.45 },
-  dayText: { fontSize: 14, fontWeight: '600', color: colors.inkSoft },
-  dayTextSelected: { color: '#FFFFFF' },
-  dayTextToday: { color: colors.brandStrong },
-  dayTextPast: { color: colors.muted },
-  dayTasks: { gap: spacing.sm },
-  dayTasksTitle: { fontSize: 16, fontWeight: '800', color: colors.ink },
-  dayTasksEmpty: { fontSize: 13, color: colors.inkSoft },
-  dayTasksList: { gap: spacing.md },
-  todayDot: {
-    position: 'absolute',
-    bottom: 5,
-    width: 5,
-    height: 5,
-    borderRadius: 2.5,
+  dateRow: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+  },
+  dateCell: {
+    flex: 1,
+    aspectRatio: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  dateSelected: {
     backgroundColor: colors.brand,
+    borderRadius: radius.pill,
+  },
+  dateToday: {
+    backgroundColor: colors.brandSoft,
+    borderRadius: radius.pill,
+  },
+  datePast: { opacity: 0.4 },
+  dateText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.inkSoft,
+  },
+  dateTextSelected: { color: '#FFFFFF' },
+  dateTextToday: { color: colors.brandStrong },
+  dateTextPast: { color: colors.muted },
+  eventDot: {
+    position: 'absolute',
+    bottom: 2,
+    width: 4,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.brand,
+  },
+  eventDotSelected: { backgroundColor: '#FFFFFF' },
+  timelineScroll: {
+    flex: 1,
+  },
+  timelineContent: {
+    paddingHorizontal: spacing.lg,
+  },
+  timelineGrid: {
+    flex: 1,
+    paddingLeft: TIME_COLUMN_WIDTH,
+    position: 'relative',
+  },
+  timeRow: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    height: HOUR_HEIGHT,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  timeLabel: {
+    position: 'absolute',
+    left: 0,
+    width: TIME_COLUMN_WIDTH,
+    fontSize: 11,
+    fontWeight: '600',
+    textAlign: 'right',
+    paddingRight: spacing.xs,
+    color: colors.muted,
+  },
+  timeLine: {
+    position: 'absolute',
+    left: TIME_COLUMN_WIDTH,
+    right: 0,
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.line,
+  },
+  eventCard: {
+    position: 'absolute',
+    borderRadius: radius.md,
+    borderLeftWidth: 3,
+    borderLeftColor: colors.inkSoft,
+    backgroundColor: colors.surface,
+    padding: spacing.sm,
+    gap: 2,
+  },
+  eventTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.ink,
+  },
+  eventTitleDone: { textDecorationLine: 'line-through', opacity: 0.6 },
+  eventTime: {
+    fontSize: 11,
+    fontWeight: '500',
+    color: colors.inkSoft,
   },
 })
