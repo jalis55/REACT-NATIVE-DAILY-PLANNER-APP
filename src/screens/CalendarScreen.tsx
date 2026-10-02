@@ -1,10 +1,11 @@
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useWindowDimensions, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import { useFocusEffect } from '@react-navigation/native'
 import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs'
 import SyncBanner from '../components/SyncBanner'
 import FAB from '../components/FAB'
+import AddTaskSheet from '../components/AddTaskSheet'
 import { useTasks } from '../store/TasksContext'
 import { syncAll } from '../services/syncService'
 import { colors, radius, spacing } from '../theme'
@@ -27,12 +28,6 @@ type CalendarEvent = {
   completed: boolean
   category: 'purple' | 'orange'
 }
-
-const MOCK_EVENTS: CalendarEvent[] = [
-  { id: '1', time: '09:00', title: 'Morning standup', completed: true, category: 'orange' },
-  { id: '2', time: '13:30', title: 'Zoom Figma Class', completed: false, category: 'purple' },
-  { id: '3', time: '15:00', title: 'Design Team Sync', completed: true, category: 'orange' },
-]
 
 const HOUR_HEIGHT = 60
 const TIMELINE_START_HOUR = 12
@@ -119,16 +114,45 @@ function layoutEvents(events: CalendarEvent[], contentWidth: number): Positioned
 }
 
 export default function CalendarScreen(_props: Props) {
-  const { selectedDate, setSelectedDate } = useTasks()
+  const { selectedDate, setSelectedDate, tasks, addTask, toggleTask, refresh } = useTasks()
   const { width: screenWidth } = useWindowDimensions()
+  const [sheetOpen, setSheetOpen] = useState(false)
 
   useFocusEffect(
     useCallback(() => {
       void syncAll()
-    }, []),
+      refresh()
+    }, [refresh]),
   )
 
   const today = todayKey()
+
+  const selectedDateObj = useMemo(() => parseDateKey(selectedDate), [selectedDate])
+  const dayInfo = formatDayShort(selectedDate)
+  const monthLabel = formatMonthLabel(selectedDateObj.getFullYear(), selectedDateObj.getMonth())
+
+  const dayTasks = useMemo(
+    () => tasks.filter((t) => t.date === selectedDate),
+    [tasks, selectedDate],
+  )
+
+  const dayEventCount = dayTasks.length
+
+  const dayEvents = useMemo(() => {
+    return dayTasks
+      .filter((t) => t.time && t.time.trim() !== '')
+      .filter((t) => {
+        const [h] = t.time.split(':').map(Number)
+        return h >= TIMELINE_START_HOUR && h <= TIMELINE_END_HOUR
+      })
+      .map((t, index): CalendarEvent => ({
+        id: t.id,
+        time: t.time,
+        title: t.title,
+        completed: t.isCompleted,
+        category: (index % 2 === 0 ? 'purple' : 'orange'),
+      }))
+  }, [dayTasks])
 
   const weekDates = useMemo(() => {
     const start = weekStart(selectedDate)
@@ -138,10 +162,6 @@ export default function CalendarScreen(_props: Props) {
       return d
     })
   }, [selectedDate])
-
-  const selectedDateObj = useMemo(() => parseDateKey(selectedDate), [selectedDate])
-  const dayInfo = formatDayShort(selectedDate)
-  const monthLabel = formatMonthLabel(selectedDateObj.getFullYear(), selectedDateObj.getMonth())
 
   const shiftWeek = (delta: number) => {
     setSelectedDate(addDays(selectedDate, delta * 7))
@@ -166,8 +186,8 @@ export default function CalendarScreen(_props: Props) {
   const timelineHeight = timeLabels.length * HOUR_HEIGHT
   const contentWidth = screenWidth - TIME_COLUMN_WIDTH - spacing.lg * 2
   const positionedEvents = useMemo(
-    () => layoutEvents(MOCK_EVENTS, contentWidth),
-    [contentWidth],
+    () => layoutEvents(dayEvents, contentWidth),
+    [dayEvents, contentWidth],
   )
 
   return (
@@ -178,7 +198,7 @@ export default function CalendarScreen(_props: Props) {
         <Text style={styles.eyebrow}>YOUR SCHEDULE</Text>
         <Text style={styles.monthLabel}>{monthLabel}</Text>
         <Text style={styles.dayInfo}>
-          {dayInfo} · {MOCK_EVENTS.length} plans
+          {dayInfo} · {dayEventCount === 0 ? 'No plans' : `${dayEventCount} plan${dayEventCount === 1 ? '' : 's'}`}
         </Text>
 
         <View style={styles.headerActions}>
@@ -276,8 +296,9 @@ export default function CalendarScreen(_props: Props) {
           {positionedEvents.map((e) => {
             const ec = EVENT_COLORS[e.category]
             return (
-              <View
+              <Pressable
                 key={e.id}
+                onPress={() => toggleTask(e.id)}
                 style={[
                   styles.eventCard,
                   {
@@ -289,6 +310,8 @@ export default function CalendarScreen(_props: Props) {
                     backgroundColor: ec.bg,
                   },
                 ]}
+                accessibilityRole="button"
+                accessibilityLabel={`Toggle ${e.title}`}
               >
                 <Text
                   style={[styles.eventTitle, e.completed && styles.eventTitleDone]}
@@ -298,13 +321,24 @@ export default function CalendarScreen(_props: Props) {
                 <Text style={styles.eventTime}>
                   {formatTimeLabel(e.time)} · {e.completed ? 'Done' : 'Upcoming'}
                 </Text>
-              </View>
+              </Pressable>
             )
           })}
         </View>
       </ScrollView>
 
-      <FAB onPress={() => {}} />
+      <FAB onPress={() => setSheetOpen(true)} />
+
+      <AddTaskSheet
+        visible={sheetOpen}
+        mode="add"
+        initialTitle=""
+        initialTime=""
+        onSubmit={(title, time) => {
+          addTask(title, time)
+        }}
+        onClose={() => setSheetOpen(false)}
+      />
     </View>
   )
 }
