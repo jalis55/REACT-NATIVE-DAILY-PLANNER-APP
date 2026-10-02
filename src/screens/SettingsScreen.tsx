@@ -15,21 +15,6 @@ import { useAuthStore } from '../store/authStore'
 import { useSyncStore } from '../store/syncStore'
 import { colors, radius, spacing } from '../theme'
 
-const MONTHS = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-] as const
-
 /** "JD" from "Jane Doe"; falls back to two letters (email) or "?". */
 function initialsOf(name: string | null, email: string | null): string {
   const source = (name ?? email ?? '').trim()
@@ -37,14 +22,6 @@ function initialsOf(name: string | null, email: string | null): string {
   const parts = source.split(/\s+/).filter(Boolean)
   if (name && parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase()
   return source.slice(0, 2).toUpperCase()
-}
-
-/** "June 2026" — no Intl dependency so it renders identically on both platforms. */
-function formatMemberSince(iso: string | null | undefined): string | null {
-  if (!iso) return null
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return null
-  return `${MONTHS[date.getMonth()]} ${date.getFullYear()}`
 }
 
 export default function SettingsScreen() {
@@ -62,7 +39,6 @@ export default function SettingsScreen() {
   const name = profile?.name ?? metaName
   const email = profile?.email ?? user?.email ?? null
   const displayName = name || email || 'Your account'
-  const memberSince = formatMemberSince(profile?.created_at ?? user?.created_at)
   const avatarUrl = profile?.avatar_url ?? null
   const showAvatarImage = !!avatarUrl && !avatarFailed
 
@@ -132,19 +108,6 @@ export default function SettingsScreen() {
           </View>
         </View>
 
-        <View style={styles.list}>
-          <View style={[styles.row, styles.rowBorder]}>
-            <Text style={styles.rowTitle}>Email</Text>
-            <Text style={styles.rowValue} numberOfLines={1}>
-              {email ?? 'Not available'}
-            </Text>
-          </View>
-          <View style={styles.row}>
-            <Text style={styles.rowTitle}>Member since</Text>
-            <Text style={styles.rowValue}>{memberSince ?? '—'}</Text>
-          </View>
-        </View>
-
         <Pressable
           style={({ pressed }) => [
             styles.logout,
@@ -207,24 +170,6 @@ const styles = StyleSheet.create({
   cardBody: { flex: 1, minWidth: 0, gap: 2 },
   name: { fontSize: 15, fontWeight: '800', color: colors.ink },
   muted: { fontSize: 12, color: colors.inkSoft },
-  list: {
-    borderRadius: radius.lg,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.line,
-    overflow: 'hidden',
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing.md,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md + 2,
-  },
-  rowBorder: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line },
-  rowTitle: { fontSize: 14, color: colors.inkSoft },
-  rowValue: { flexShrink: 1, fontSize: 14, fontWeight: '600', color: colors.ink, textAlign: 'right' },
   logout: {
     flexDirection: 'row',
     alignItems: 'center',
