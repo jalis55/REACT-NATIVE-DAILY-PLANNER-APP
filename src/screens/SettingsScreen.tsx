@@ -6,6 +6,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   View,
 } from 'react-native'
@@ -19,6 +20,7 @@ import * as repository from '../db/repository'
 import type { TemplateRow } from '../db/types'
 import type { SettingsStackParamList } from '../navigation/types'
 import { colors, radius, spacing } from '../theme'
+import { isCrashReportsEnabled, setCrashReportsEnabled as toggleCrashReports } from '../lib/sentry'
 
 function initialsOf(name: string | null, email: string | null): string {
   const source = (name ?? email ?? '').trim()
@@ -38,6 +40,9 @@ export default function SettingsScreen() {
   const [loggingOut, setLoggingOut] = useState(false)
   const [avatarFailed, setAvatarFailed] = useState(false)
   const [templates, setTemplates] = useState<TemplateRow[]>([])
+  const [crashReportsEnabled, setCrashReportsEnabled] = useState<boolean>(() =>
+    isCrashReportsEnabled(),
+  )
 
   // `profile` is fetched after the session is restored, so fall back to the
   // JWT's user metadata for the first paint.
@@ -124,7 +129,12 @@ export default function SettingsScreen() {
         </View>
 
         <Pressable
-          style={({ pressed }) => [styles.manageCard, pressed && styles.pressed]}
+          style={({ pressed }) => [
+            styles.manageCard,
+            pressed && styles.pressed,
+            loggingOut && styles.pressed,
+            { opacity: loggingOut ? 0.7 : 1 },
+          ]}
           onPress={() => navigation.navigate('DailyDefaults')}
           accessibilityRole="button"
           accessibilityLabel="Daily default tasks"
@@ -139,6 +149,29 @@ export default function SettingsScreen() {
           </View>
           <Ionicons name="chevron-forward" size={18} color={colors.inkSoft} />
         </Pressable>
+
+        <View style={styles.toggleRow}>
+          <View style={styles.toggleBody}>
+            <Text style={styles.manageTitle}>Send crash reports</Text>
+            <Text style={styles.manageSubtitle}>
+              Help improve TaskCollab by sending crash reports to Sentry. No task
+              titles or personal data are included.
+            </Text>
+          </View>
+          <Switch
+            value={crashReportsEnabled}
+            onValueChange={(val) => {
+              setCrashReportsEnabled(val)
+              toggleCrashReports(val)
+            }}
+            trackColor={{ false: colors.line, true: colors.brandSoft }}
+            thumbColor={crashReportsEnabled ? colors.brandStrong : colors.muted}
+            accessibilityRole="switch"
+            accessibilityLabel="Send crash reports"
+            accessibilityState={{ checked: crashReportsEnabled }}
+            accessibilityHint="Toggle crash report submission to Sentry"
+          />
+        </View>
 
         <Pressable
           style={({ pressed }) => [
@@ -217,6 +250,18 @@ const styles = StyleSheet.create({
   manageBody: { flex: 1, minWidth: 0, gap: 2 },
   manageTitle: { fontSize: 15, fontWeight: '600', color: colors.ink },
   manageSubtitle: { fontSize: 12, color: colors.inkSoft },
+  toggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.md,
+    padding: spacing.lg,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  toggleBody: { flex: 1, minWidth: 0, gap: 2 },
   logout: {
     flexDirection: 'row',
     alignItems: 'center',

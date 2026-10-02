@@ -8,10 +8,12 @@ import {
   getPendingOpsCount,
   getDb,
   getRawTaskById,
+  preserveLocalAlarmState,
 } from '../db/database'
 import type { TaskRow } from '../db/types'
 import { useSyncStore } from '../store/syncStore'
 import { useAuthStore } from '../store/authStore'
+import { addSyncFailureBreadcrumb, clearRetryCount, Sentry } from '../lib/sentry'
 
 /** A task's queued ops collapsed down to the single write we actually send. */
 type ResolvedOp = {
@@ -58,21 +60,25 @@ export async function push(): Promise<{ pushed: number; networkOk: boolean }> {
     try {
       await applyRemoteOp(resolved, user.id)
       syncQueue.removeAllForTask(resolved.taskId)
+      clearRetryCount(resolved.taskId)
       pushed += 1
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
 
       if (/network|failed to fetch|unable to resolve/i.test(message)) {
+        addSyncFailureBreadcrumb(resolved.op, resolved.taskId)
         networkOk = false
         break
       }
 
       if (/401|403|RLS|policy/i.test(message)) {
+        addSyncFailureBreadcrumb(resolved.op, resolved.taskId)
         syncQueue.removeAllForTask(resolved.taskId)
         pushed += 1
         continue
       }
 
+      addSyncFailureBreadcrumb(resolved.op, resolved.taskId)
       console.warn(`SyncService: dropping failed op for task ${resolved.taskId}:`, err)
       syncQueue.removeAllForTask(resolved.taskId)
     }
@@ -130,6 +136,7 @@ function rowToPayload(row: TaskRow): Record<string, unknown> {
     task_date: row.task_date,
     task_time: row.task_time,
     status: row.status,
+    alarm_enabled: row.alarm_enabled ? 1 : 0,
     is_deleted: row.is_deleted,
     updated_at: row.updated_at,
   }
@@ -154,6 +161,7 @@ function remoteRow(resolved: ResolvedOp, ownerId: string): Record<string, unknow
     task_date: payload.task_date as string,
     task_time: normalizeTaskTime(payload.task_time),
     status: payload.status as 'pending' | 'completed',
+    alarm_enabled: payload.alarm_enabled !== undefined ? payload.alarm_enabled : true,
     is_deleted: payload.is_deleted === 1 || payload.is_deleted === true,
     updated_at: payload.updated_at as string,
   }
@@ -253,20 +261,21 @@ export async function pull(): Promise<{ pulled: number; success: boolean }> {
           continue
         }
 
-        const taskRow: TaskRow = {
-          id: taskId,
-          owner_id: remoteRow.owner_id as string,
-          title: remoteRow.title as string,
-          task_date: remoteRow.task_date as string,
-          task_time: (remoteRow.task_time as string) ?? '',
-          status: (remoteRow.status as 'pending' | 'completed') ?? 'pending',
-          is_deleted: remoteRow.is_deleted ? 1 : 0,
-          is_shared: remoteRow.is_shared ? 1 : 0,
-          owner_name: (remoteRow.owner_name as string | null) ?? null,
-          updated_at: updatedAt,
-        }
+         const taskRow: TaskRow = {
+           id: taskId,
+           owner_id: remoteRow.owner_id as string,
+           title: remoteRow.title as string,
+           task_date: remoteRow.task_date as string,
+           task_time: (remoteRow.task_time as string) ?? '',
+           status: (remoteRow.status as 'pending' | 'completed') ?? 'pending',
+           is_deleted: remoteRow.is_deleted ? 1 : 0,
+           is_shared: remoteRow.is_shared ? 1 : 0,
+           owner_name: (remoteRow.owner_name as string | null) ?? null,
+           updated_at: updatedAt,
+           alarm_enabled: remoteRow.alarm_enabled ? 1 : 0,
+         }
 
-        upsertTask(taskRow)
+         upsertTask(preserveLocalAlarmState(taskRow))
         pulled += 1
       }
 
@@ -278,6 +287,15 @@ export async function pull(): Promise<{ pulled: number; success: boolean }> {
     return { pulled, success: true }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
+
+    Sentry.addBreadcrumb({
+      category: 'sync.pull_failed',
+      message: 'Pull failed',
+      data: {
+        op_type: 'pull',
+      },
+      level: 'warning',
+    })
 
     if (/network|failed to fetch|unable to resolve/i.test(message)) {
       return { pulled: 0, success: false }
