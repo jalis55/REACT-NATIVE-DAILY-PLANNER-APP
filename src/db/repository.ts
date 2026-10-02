@@ -12,7 +12,7 @@ import {
   getSyncedTasksSince,
   getDb,
 } from '../db/database'
-import type { TaskRow } from '../db/types'
+import type { TaskRow, DefaultTaskTemplate } from '../db/types'
 import type { Task } from '../types'
 import { uuidv4 } from '../utils/uuid'
 import { todayKey } from '../utils/date'
@@ -212,4 +212,35 @@ export function ensureDefaultDailyTask(date: string): Task | null {
   }
   upsertTask(row)
   return taskRowToTask(row)
+}
+
+// ---------------------------------------------------------------------------
+// Daily default task templates (local-only, pre-fills empty days)
+// ---------------------------------------------------------------------------
+
+export function getDefaultTaskTemplates(): DefaultTaskTemplate[] {
+  const db = getDb()
+  return db.getAllSync<DefaultTaskTemplate>(
+    'SELECT * FROM default_task_templates ORDER BY sort_order ASC, created_at ASC',
+  )
+}
+
+export function addDefaultTaskTemplate(title: string, taskTime: string): DefaultTaskTemplate {
+  const db = getDb()
+  const now = nowISO()
+  const id = uuidv4()
+  const maxOrderRow = db.getFirstSync<{ max_order: number }>(
+    'SELECT MAX(sort_order) AS max_order FROM default_task_templates',
+  )
+  const sortOrder = (maxOrderRow?.max_order ?? -1) + 1
+  db.runSync(
+    'INSERT INTO default_task_templates (id, title, task_time, sort_order, created_at) VALUES (?, ?, ?, ?, ?)',
+    [id, title, taskTime || '', sortOrder, now],
+  )
+  return { id, title, task_time: taskTime || '', sort_order: sortOrder, created_at: now }
+}
+
+export function deleteDefaultTaskTemplate(id: string): void {
+  const db = getDb()
+  db.runSync('DELETE FROM default_task_templates WHERE id = ?', [id])
 }

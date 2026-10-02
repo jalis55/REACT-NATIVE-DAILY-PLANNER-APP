@@ -92,6 +92,14 @@ export function initDb(database: SQLite.SQLiteDatabase): void {
       value TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS default_task_templates (
+      id TEXT PRIMARY KEY NOT NULL,
+      title TEXT NOT NULL,
+      task_time TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
     INSERT OR IGNORE INTO last_sync (key, value) VALUES ('last_sync_at', '1970-01-01T00:00:00.000Z');
     INSERT INTO last_sync (key, value) VALUES ('schema_version', '${SCHEMA_VERSION}')
       ON CONFLICT(key) DO UPDATE SET value = excluded.value;

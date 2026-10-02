@@ -73,6 +73,24 @@ export function TasksProvider({ children }: { children: ReactNode }) {
       if (!user) return null
       try {
         let loaded = repository.getTasksForDate(date)
+
+        // Pre-fill from default templates when the date has no tasks at all.
+        if (loaded.length === 0) {
+          const templates = repository.getDefaultTaskTemplates()
+          if (templates.length > 0) {
+            for (const t of templates) {
+              loaded.push(
+                repository.createTask({
+                  title: t.title,
+                  taskDate: date,
+                  taskTime: t.task_time,
+                  isCompleted: false,
+                }),
+              )
+            }
+          }
+        }
+
         // Today gets a local-only default task when it is still empty.
         if (date === todayKey() && loaded.length === 0) {
           const def = repository.ensureDefaultDailyTask(date)

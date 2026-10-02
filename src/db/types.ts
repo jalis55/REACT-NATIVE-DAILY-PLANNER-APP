@@ -54,3 +54,11 @@ export type CollabRequestRow = {
   status: CollabRequestStatus
   created_at: string
 }
+
+export type DefaultTaskTemplate = {
+  id: string
+  title: string
+  task_time: string
+  sort_order: number
+  created_at: string
+}
