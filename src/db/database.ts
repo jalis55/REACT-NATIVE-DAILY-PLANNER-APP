@@ -341,3 +341,31 @@ export function updateCollabRequestStatus(id: string, status: CollabRequestStatu
   const db = getDb()
   db.runSync('UPDATE collab_requests SET status = ? WHERE id = ?', [status, id])
 }
+
+// ---------------------------------------------------------------------------
+// Account scoping
+// ---------------------------------------------------------------------------
+
+/**
+ * Drop every local mirror. Called when the device has no authenticated user so
+ * the next account never inherits the previous one's data.
+ *
+ * The cache is device-wide, and `getTasksForDate` deliberately does NOT filter
+ * by owner — shared tasks carry another user's `owner_id` — so leaving rows in
+ * place would show user A's tasks, collaborators and inbox to user B after a
+ * swap on the same device.
+ *
+ * Tables are kept (only rows go) and the sync cursor is reset to epoch so the
+ * next sign-in does a full pull. Note this also discards queued writes, which
+ * is why callers warn about pending changes before logging out.
+ */
+export function clearLocalData(): void {
+  const db = getDb()
+  db.execSync(`
+    DELETE FROM tasks;
+    DELETE FROM sync_queue;
+    DELETE FROM task_collaborators;
+    DELETE FROM collab_requests;
+    UPDATE last_sync SET value = '1970-01-01T00:00:00.000Z' WHERE key = 'last_sync_at';
+  `)
+}
