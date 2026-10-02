@@ -13,6 +13,7 @@ import CalendarScreen from '../screens/CalendarScreen'
 import InboxScreen from '../screens/InboxScreen'
 import SettingsScreen from '../screens/SettingsScreen'
 import TaskManagementScreen from '../screens/TaskManagementScreen'
+import DefaultTasksScreen from '../screens/DefaultTasksScreen'
 import TaskDetailScreen from '../screens/TaskDetailScreen'
 import SearchUsersScreen from '../screens/SearchUsersScreen'
 import type { RootTabParamList, MainStackParamList } from './types'
@@ -26,6 +27,7 @@ const TABS: Record<string, { label: string; icon: IconName; iconOutline: IconNam
   Calendar: { label: 'Calendar', icon: 'calendar', iconOutline: 'calendar-outline' },
   Settings: { label: 'Settings', icon: 'settings', iconOutline: 'settings-outline' },
   Inbox: { label: 'Inbox', icon: 'mail', iconOutline: 'mail-outline' },
+  DefaultTasks: { label: 'Defaults', icon: 'star', iconOutline: 'star-outline' },
 }
 
 function TabBar({ state, navigation }: BottomTabBarProps) {
@@ -80,6 +82,7 @@ function RootTabs() {
       <Tab.Screen name="Calendar" component={CalendarScreen} />
       <Tab.Screen name="Inbox" component={InboxScreen} />
       <Tab.Screen name="Settings" component={SettingsScreen} />
+      <Tab.Screen name="DefaultTasks" component={DefaultTasksScreen} />
     </Tab.Navigator>
   )
 }

@@ -40,14 +40,14 @@ export function TasksProvider({ children }: { children: ReactNode }) {
 
   const refreshTrigger = useTaskRefreshStore((s) => s.key)
 
-  const tasks = useMemo(() => {
-    if (!user) return []
-    let raw = byDate[selectedDate] ?? []
-    // Today: keep the local default task only while the day has no real tasks.
+   const tasks = useMemo(() => {
+     if (!user) return []
+     let raw = byDate[selectedDate] ?? []
+     // Today: keep the local default task only while the day has no real tasks.
     if (selectedDate === todayKey() && raw.some((t) => !repository.isDefaultTaskId(t.id))) {
-      raw = raw.filter((t) => !repository.isDefaultTaskId(t.id))
-    }
-    if (sortOption === 'Time') {
+        raw = raw.filter((t) => !repository.isDefaultTaskId(t.id))
+      }
+      if (sortOption === 'Time') {
       return [...raw].sort((a, b) => {
         const ta = a.time ?? '99:99'
         const tb = b.time ?? '99:99'
@@ -68,54 +68,56 @@ export function TasksProvider({ children }: { children: ReactNode }) {
     return raw
   }, [byDate, selectedDate, user, sortOption])
 
-  const loadTasks = useCallback(
-    (date: string) => {
-      if (!user) return null
-      try {
-        let loaded = repository.getTasksForDate(date)
+      const loadTasks = useCallback(
+        (date: string) => {
+          if (!user) return null
+          try {
+            let loaded = repository.getTasksForDate(date)
 
-        // Pre-fill from default templates when the date has no tasks at all.
-        if (loaded.length === 0) {
-          const templates = repository.getDefaultTaskTemplates()
-          if (templates.length > 0) {
-            for (const t of templates) {
-              loaded.push(
-                repository.createTask({
-                  title: t.title,
-                  taskDate: date,
-                  taskTime: t.task_time,
-                  isCompleted: false,
-                }),
-              )
+            // Pre-fill from default templates — create tasks for any template
+            // that doesn't already exist for this date (deduplicated by title).
+            const templates = repository.getDefaultTaskTemplates()
+            if (templates.length > 0) {
+              const existingTitles = new Set(loaded.map((t) => t.title))
+              for (const t of templates) {
+                if (!existingTitles.has(t.title)) {
+                  loaded.push(
+                    repository.createTask({
+                      title: t.title,
+                      taskDate: date,
+                      taskTime: t.task_time,
+                      isCompleted: false,
+                    }),
+                  )
+                }
+              }
             }
-          }
-        }
 
-        // Today gets a local-only default task when it is still empty.
-        if (date === todayKey() && loaded.length === 0) {
-          const def = repository.ensureDefaultDailyTask(date)
-          if (def) loaded = [...loaded, def]
-        }
-        setByDate((prev) => ({ ...prev, [date]: loaded }))
-        return loaded
-      } catch (err) {
-        console.warn('Failed to load tasks for date:', date, err)
-        return null
-      }
-    },
-    [user],
-  )
+            // Today gets a local-only default task when it is still empty.
+            if (date === todayKey() && loaded.length === 0) {
+              const def = repository.ensureDefaultDailyTask(date)
+              if (def) loaded = [...loaded, def]
+            }
+            setByDate((prev) => ({ ...prev, [date]: loaded }))
+            return loaded
+          } catch (err) {
+            console.warn('Failed to load tasks for date:', date, err)
+            return null
+          }
+        },
+        [user],
+      )
 
   const refresh = useCallback(() => {
     loadTasks(selectedDate)
     useTaskRefreshStore.getState().refresh()
   }, [selectedDate, loadTasks])
 
-  useEffect(() => {
-    if (!user) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void loadTasks(selectedDate)
-  }, [user, selectedDate, refreshTrigger]) // eslint-disable-line react-hooks/exhaustive-deps
+   useEffect(() => {
+     if (!user) return
+     // eslint-disable-next-line react-hooks/set-state-in-effect
+     void loadTasks(selectedDate)
+   }, [user, selectedDate, refreshTrigger]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const mutate = useCallback(
     (fn: (list: Task[]) => Task[]) => {

@@ -56,6 +56,13 @@ export function isRequestAlreadySent(error: unknown): boolean {
   return code === '23505' || /duplicate key value/i.test(message)
 }
 
+/** SQLSTATE 23503 — foreign key violation (task not on the server). */
+export function isForeignKeyViolation(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const code = (error as { code?: string }).code
+  return code === '23503'
+}
+
 /** Spec query: incoming pending requests, newest first. */
 export async function fetchIncomingRequests(toUid: string) {
   const { data, error } = await supabase

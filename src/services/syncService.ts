@@ -94,31 +94,31 @@ async function applyRemoteOp(op: QueueEntry, ownerId: string): Promise<void> {
     owner_id: ownerId,
     title: payload.title as string,
     task_date: payload.task_date as string,
-    task_time: payload.task_time as string,
+    task_time: (payload.task_time as string) || null,
     status: payload.status as 'pending' | 'completed',
     is_deleted: false,
     updated_at: payload.updated_at as string,
   }
 
-  if (op.op === 'create') {
-    const { error } = await supabase.from('tasks').upsert(remoteRow, { onConflict: 'id' })
-    if (error) throw error
-  } else if (op.op === 'update') {
-    const { error } = await supabase
-      .from('tasks')
-      .update({
-        title: payload.title,
-        task_date: payload.task_date,
-        task_time: payload.task_time,
-        status: payload.status,
-        is_deleted: payload.is_deleted === 1,
-        updated_at: payload.updated_at,
-      })
-      .eq('id', op.taskId)
-      .eq('owner_id', ownerId)
-    if (error) throw error
-  }
-}
+   if (op.op === 'create') {
+     const { error } = await supabase.from('tasks').upsert(remoteRow, { onConflict: 'id' })
+     if (error) throw error
+   } else if (op.op === 'update') {
+     const { error } = await supabase
+       .from('tasks')
+       .update({
+         title: payload.title,
+         task_date: payload.task_date,
+         task_time: (payload.task_time as string) || null,
+         status: payload.status,
+         is_deleted: payload.is_deleted === 1,
+         updated_at: payload.updated_at,
+       })
+       .eq('id', op.taskId)
+       .eq('owner_id', ownerId)
+     if (error) throw error
+   }
+ }
 
 export async function pull(): Promise<{ pulled: number; success: boolean }> {
   const user = useAuthStore.getState().user
@@ -194,4 +194,66 @@ export async function pull(): Promise<{ pulled: number; success: boolean }> {
 
 export function getPendingOps(): number {
   return getPendingOpsCount()
+}
+
+export async function ensureTaskSynced(
+  taskId: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const user = useAuthStore.getState().user
+  if (!user) {
+    return { ok: false, error: 'No authenticated user' }
+  }
+
+  const localRow = getRawTaskById(taskId)
+  if (!localRow) {
+    return { ok: false, error: 'Task not found locally' }
+  }
+
+  if (localRow.owner_id !== user.id) {
+    return { ok: false, error: 'Not the owner of this task' }
+  }
+
+  await push()
+
+  const { error: selectError } = await supabase
+    .from('tasks')
+    .select('id')
+    .eq('id', taskId)
+    .eq('owner_id', user.id)
+    .single()
+
+  if (!selectError) {
+    return { ok: true }
+  }
+
+  const payload = {
+    id: taskId,
+    owner_id: user.id,
+    title: localRow.title,
+    task_date: localRow.task_date,
+    task_time: (localRow.task_time as string) || null,
+    status: localRow.status,
+    is_deleted: false,
+    updated_at: localRow.updated_at,
+  }
+
+  syncQueue.enqueue(taskId, 'create', payload)
+  const pushResult = await push()
+
+  if (!pushResult.networkOk) {
+    return { ok: false, error: 'Network error — check your connection and try again.' }
+  }
+
+  const { error: verifyError } = await supabase
+    .from('tasks')
+    .select('id')
+    .eq('id', taskId)
+    .eq('owner_id', user.id)
+    .single()
+
+  if (verifyError) {
+    return { ok: false, error: 'Could not sync the task to the server. Try again.' }
+  }
+
+  return { ok: true }
 }

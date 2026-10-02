@@ -29,8 +29,8 @@ type CalendarEvent = {
 }
 
 const HOUR_HEIGHT = 60
-const TIMELINE_START_HOUR = 12
-const TIMELINE_END_HOUR = 20
+const TIMELINE_START_HOUR = 0
+const TIMELINE_END_HOUR = 23
 const TIME_COLUMN_WIDTH = 56
 const EVENT_GUTTER = 8
 
@@ -176,12 +176,14 @@ export default function CalendarScreen(_props: Props) {
     setSelectedDate(key)
   }
 
-  const timeLabels = useMemo(() => {
-    return Array.from({ length: TIMELINE_END_HOUR - TIMELINE_START_HOUR + 1 }, (_, i) => {
-      const h = TIMELINE_START_HOUR + i
-      return { hour: h, label: h === 12 ? '12 PM' : `${h - 12} PM` }
-    })
-  }, [])
+   const timeLabels = useMemo(() => {
+     return Array.from({ length: TIMELINE_END_HOUR - TIMELINE_START_HOUR + 1 }, (_, i) => {
+       const h = TIMELINE_START_HOUR + i
+       const period = h >= 12 ? 'PM' : 'AM'
+       const displayH = h % 12 || 12
+       return { hour: h, label: `${displayH} ${period}` }
+     })
+   }, [])
 
   const timelineHeight = timeLabels.length * HOUR_HEIGHT
   const contentWidth = screenWidth - TIME_COLUMN_WIDTH - spacing.lg * 2

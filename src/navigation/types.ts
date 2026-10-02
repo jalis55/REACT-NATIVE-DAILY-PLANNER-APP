@@ -3,6 +3,7 @@ export type RootTabParamList = {
   Calendar: undefined
   Inbox: undefined
   Settings: undefined
+  DefaultTasks: undefined
 }
 
 export type MainStackParamList = {

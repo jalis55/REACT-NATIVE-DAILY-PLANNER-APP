@@ -11,11 +11,13 @@ import type { MainStackParamList } from '../navigation/types'
 import { colors, radius, spacing } from '../theme'
 import {
   getTaskShareExclusions,
+  isForeignKeyViolation,
   isRequestAlreadySent,
   searchProfileByEmail,
   sendCollabRequest,
   type ProfileSearchResult,
 } from '../lib/collab'
+import { ensureTaskSynced } from '../services/syncService'
 
 type Flash = { kind: 'error' | 'info'; text: string } | null
 
@@ -89,6 +91,12 @@ export default function SearchUsersScreen() {
     setSendingId(profile.id)
     setFlash(null)
     try {
+      const syncResult = await ensureTaskSynced(task.id)
+      if (!syncResult.ok) {
+        setFlash({ kind: 'error', text: syncResult.error ?? 'Could not sync the task. Try again.' })
+        return
+      }
+
       await sendCollabRequest({
         fromUid: user.id,
         toUid: profile.id,
@@ -104,6 +112,8 @@ export default function SearchUsersScreen() {
         // Postgres 23505 — unique (from_uid, to_uid, task_id) already exists.
         setSent((prev) => new Set(prev).add(profile.id))
         setFlash({ kind: 'info', text: 'Request already sent' })
+      } else if (isForeignKeyViolation(err)) {
+        setFlash({ kind: 'error', text: 'The task is not on the server. Check your connection and try again.' })
       } else {
         setFlash({ kind: 'error', text: 'Could not send the request. Try again.' })
       }

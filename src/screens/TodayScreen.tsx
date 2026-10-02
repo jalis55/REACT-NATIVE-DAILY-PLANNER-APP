@@ -19,7 +19,16 @@ import type { Task } from '../types'
 import type { MainStackParamList } from '../navigation/types'
 
 export default function TodayScreen() {
-  const { selectedDate, tasks, addTask, updateTask, toggleTask, deleteTask, refresh } = useTasks()
+  const {
+    selectedDate,
+    setSelectedDate,
+    tasks,
+    addTask,
+    updateTask,
+    toggleTask,
+    deleteTask,
+    refresh,
+  } = useTasks()
   const { isSyncing } = useSyncStore()
   const meId = useAuthStore((s) => s.user?.id ?? '')
   const navigation = useNavigation<NativeStackNavigationProp<MainStackParamList>>()
@@ -36,9 +45,10 @@ export default function TodayScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      setSelectedDate(todayKey())
       void syncAll()
       refresh()
-    }, [refresh]),
+    }, [refresh, setSelectedDate]),
   )
 
   const completed = tasks.filter((t) => t.isCompleted).length

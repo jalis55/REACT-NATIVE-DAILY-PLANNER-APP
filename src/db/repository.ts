@@ -244,3 +244,11 @@ export function deleteDefaultTaskTemplate(id: string): void {
   const db = getDb()
   db.runSync('DELETE FROM default_task_templates WHERE id = ?', [id])
 }
+
+export function updateDefaultTaskTemplate(id: string, title: string, taskTime: string): void {
+  const db = getDb()
+  db.runSync(
+    'UPDATE default_task_templates SET title = ?, task_time = ? WHERE id = ?',
+    [title, taskTime || '', id],
+  )
+}
