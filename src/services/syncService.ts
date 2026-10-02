@@ -46,16 +46,23 @@ export async function push(): Promise<{ pushed: number; networkOk: boolean }> {
       continue
     }
 
-    try {
+  try {
       await applyRemoteOp(op, user.id)
       syncQueue.removeAllForTask(op.taskId)
       pushed += 1
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
+      const code = (err as { code?: string })?.code
 
       if (/network|failed to fetch|unable to resolve/i.test(message)) {
         networkOk = false
         break
+      }
+
+      if (code === '23505' || /duplicate key/i.test(message)) {
+        syncQueue.removeAllForTask(op.taskId)
+        pushed += 1
+        continue
       }
 
       if (/401|403|RLS|policy/i.test(message)) {
@@ -94,7 +101,7 @@ async function applyRemoteOp(op: QueueEntry, ownerId: string): Promise<void> {
   }
 
   if (op.op === 'create') {
-    const { error } = await supabase.from('tasks').insert(remoteRow)
+    const { error } = await supabase.from('tasks').upsert(remoteRow, { onConflict: 'id' })
     if (error) throw error
   } else if (op.op === 'update') {
     const { error } = await supabase
