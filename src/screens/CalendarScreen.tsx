@@ -114,9 +114,10 @@ function layoutEvents(events: CalendarEvent[], contentWidth: number): Positioned
 }
 
 export default function CalendarScreen(_props: Props) {
-  const { selectedDate, setSelectedDate, tasks, addTask, toggleTask, refresh } = useTasks()
+  const { selectedDate, setSelectedDate, tasks, addTask, updateTask, toggleTask, refresh } = useTasks()
   const { width: screenWidth } = useWindowDimensions()
   const [sheetOpen, setSheetOpen] = useState(false)
+  const [editingTask, setEditingTask] = useState<CalendarEvent | null>(null)
 
   useFocusEffect(
     useCallback(() => {
@@ -299,6 +300,7 @@ export default function CalendarScreen(_props: Props) {
               <Pressable
                 key={e.id}
                 onPress={() => toggleTask(e.id)}
+                onLongPress={() => setEditingTask(e)}
                 style={[
                   styles.eventCard,
                   {
@@ -312,6 +314,7 @@ export default function CalendarScreen(_props: Props) {
                 ]}
                 accessibilityRole="button"
                 accessibilityLabel={`Toggle ${e.title}`}
+                accessibilityHint="Long press to edit"
               >
                 <Text
                   style={[styles.eventTitle, e.completed && styles.eventTitleDone]}
@@ -330,14 +333,23 @@ export default function CalendarScreen(_props: Props) {
       <FAB onPress={() => setSheetOpen(true)} />
 
       <AddTaskSheet
-        visible={sheetOpen}
-        mode="add"
-        initialTitle=""
-        initialTime=""
+        visible={sheetOpen || !!editingTask}
+        mode={editingTask ? 'edit' : 'add'}
+        initialTitle={editingTask?.title ?? ''}
+        initialTime={editingTask?.time ?? ''}
         onSubmit={(title, time) => {
-          addTask(title, time)
+          if (editingTask) {
+            updateTask(editingTask.id, { title, time })
+            setEditingTask(null)
+          } else {
+            addTask(title, time)
+          }
+          setSheetOpen(false)
         }}
-        onClose={() => setSheetOpen(false)}
+        onClose={() => {
+          setSheetOpen(false)
+          setEditingTask(null)
+        }}
       />
     </View>
   )
