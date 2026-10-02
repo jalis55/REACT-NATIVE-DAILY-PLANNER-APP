@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
-import { useWindowDimensions, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { useWindowDimensions, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import { useFocusEffect } from '@react-navigation/native'
 import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs'
@@ -114,7 +114,7 @@ function layoutEvents(events: CalendarEvent[], contentWidth: number): Positioned
 }
 
 export default function CalendarScreen(_props: Props) {
-  const { selectedDate, setSelectedDate, tasks, addTask, updateTask, toggleTask, refresh } = useTasks()
+  const { selectedDate, setSelectedDate, tasks, addTask, updateTask, toggleTask, deleteTask, refresh } = useTasks()
   const { width: screenWidth } = useWindowDimensions()
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editingTask, setEditingTask] = useState<CalendarEvent | null>(null)
@@ -300,7 +300,6 @@ export default function CalendarScreen(_props: Props) {
               <Pressable
                 key={e.id}
                 onPress={() => toggleTask(e.id)}
-                onLongPress={() => setEditingTask(e)}
                 style={[
                   styles.eventCard,
                   {
@@ -314,16 +313,46 @@ export default function CalendarScreen(_props: Props) {
                 ]}
                 accessibilityRole="button"
                 accessibilityLabel={`Toggle ${e.title}`}
-                accessibilityHint="Long press to edit"
               >
-                <Text
-                  style={[styles.eventTitle, e.completed && styles.eventTitleDone]}
-                >
-                  {e.title}
-                </Text>
-                <Text style={styles.eventTime}>
-                  {formatTimeLabel(e.time)} · {e.completed ? 'Done' : 'Upcoming'}
-                </Text>
+                <View style={styles.eventContent}>
+                  <Text
+                    style={[styles.eventTitle, e.completed && styles.eventTitleDone]}
+                  >
+                    {e.title}
+                  </Text>
+                  <Text style={styles.eventTime}>
+                    {formatTimeLabel(e.time)} · {e.completed ? 'Done' : 'Upcoming'}
+                  </Text>
+                </View>
+                <View style={styles.eventActions}>
+                  <Pressable
+                    onPress={() => {
+                      setEditingTask(e)
+                    }}
+                    style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Edit ${e.title}`}
+                  >
+                    <Ionicons name="pencil" size={14} color={colors.inkSoft} />
+                  </Pressable>
+                  <Pressable
+                    onPress={() =>
+                      Alert.alert('Delete task?', `Remove "${e.title}"?`, [
+                        { text: 'Cancel', style: 'cancel' },
+                        {
+                          text: 'Delete',
+                          style: 'destructive',
+                          onPress: () => deleteTask(e.id),
+                        },
+                      ])
+                    }
+                    style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Delete ${e.title}`}
+                  >
+                    <Ionicons name="trash-outline" size={14} color={colors.inkSoft} />
+                  </Pressable>
+                </View>
               </Pressable>
             )
           })}
@@ -507,6 +536,26 @@ const styles = StyleSheet.create({
     padding: spacing.sm,
     gap: 2,
   },
+  eventContent: {
+    flex: 1,
+    minWidth: 0,
+  },
+  eventActions: {
+    flexDirection: 'row',
+    gap: 4,
+    alignSelf: 'flex-end',
+  },
+  iconBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: radius.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.app,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  iconBtnPressed: { opacity: 0.6 },
   eventTitle: {
     fontSize: 13,
     fontWeight: '700',
