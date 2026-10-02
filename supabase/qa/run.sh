@@ -3,13 +3,13 @@
 #
 # Spins up a throwaway Postgres 17 container with wal_level=logical (required by
 # `alter publication ... add table`), stubs the Supabase-only pieces
-# (auth.users, auth.uid(), vault, pg_net), then applies migrations 001-005 and
-# runs 41 RLS / functional / push-fan-out assertions.
+# (auth.users, auth.uid(), vault), then applies migrations 001-004 and
+# runs RLS + collaboration assertions.
 #
 #   ./supabase/qa/run.sh            # uses the local postgres:17-alpine image
 #   KEEP=1 ./supabase/qa/run.sh     # leave the container running for poking
 #
-# Expected final line: `passed | failed` => 41 | 0.
+# Expected final line: `passed | failed` => 28 | 0.
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -27,7 +27,7 @@ trap cleanup EXIT
 docker rm -f "$CONTAINER" >/dev/null 2>&1
 docker run -d --name "$CONTAINER" \
   -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=qa \
-  postgres:17-alpine -c wal_level=logical >/dev/null || exit 1
+  postgres:17-alpine -c wal_level=logical 2>&1 || exit 1
 
 echo "waiting for postgres..."
 for _ in $(seq 1 60); do
@@ -46,15 +46,13 @@ run() {
   echo "exit=$?"
 }
 
-run "stub (auth/vault/net stand-ins)"  "$QA/00_stub.sql"
-run "001_init_schema.sql"             "$MIG/001_init_schema.sql"
-run "002_add_is_deleted.sql"          "$MIG/002_add_is_deleted.sql"
-run "003 phase3_collab.sql"           "$MIG/20261001190000_phase3_collab.sql"
-run "004 phase3_get_my_tasks.sql"     "$MIG/20261001190500_phase3_get_my_tasks.sql"
-run "005 phase3_notify.sql"           "$MIG/20261001191000_phase3_notify.sql"
-run "re-run 003 (idempotency)"        "$MIG/20261001190000_phase3_collab.sql"
-run "re-run 004 (idempotency)"        "$MIG/20261001190500_phase3_get_my_tasks.sql"
-run "re-run 005 (idempotency)"        "$MIG/20261001191000_phase3_notify.sql"
-run "QA checks"                       "$QA/90_checks.sql"
+run "stub (auth/vault stand-ins)"       "$QA/00_stub.sql"
+run "001_init_schema.sql"               "$MIG/001_init_schema.sql"
+run "002_add_is_deleted.sql"            "$MIG/002_add_is_deleted.sql"
+run "003 phase3_collab.sql"             "$MIG/20261001190000_phase3_collab.sql"
+run "004 phase3_get_my_tasks.sql"       "$MIG/20261001190500_phase3_get_my_tasks.sql"
+run "re-run 003 (idempotency)"          "$MIG/20261001190000_phase3_collab.sql"
+run "re-run 004 (idempotency)"          "$MIG/20261001190500_phase3_get_my_tasks.sql"
+run "QA checks"                         "$QA/90_checks.sql"
 
 echo "=========== DONE ==========="

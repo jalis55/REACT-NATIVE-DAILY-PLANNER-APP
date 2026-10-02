@@ -1,5 +1,6 @@
--- Phase 3 QA harness: functional + RLS assertions against migrations 001-005.
+-- Phase 3 QA harness: functional + RLS assertions for migrations 001-004.
 -- Run as superuser (postgres) after the stub + migrations.
+-- (Migration 005 / push notifications are deferred to Phase 3.7.)
 
 create schema if not exists qa;
 drop table if exists qa.results;
@@ -13,12 +14,12 @@ create or replace function qa.check(p_label text, p_ok boolean, p_detail text de
 returns void
 language plpgsql
 security definer
-as $f$
+as $$
 begin
   insert into qa.results (label, ok, detail) values (p_label, coalesce(p_ok, false), p_detail)
   on conflict (label) do update set ok = excluded.ok, detail = excluded.detail;
 end
-$f$;
+$$;
 
 grant execute on function qa.check(text, boolean, text) to authenticated;
 grant usage on schema qa to authenticated;
@@ -47,32 +48,12 @@ insert into public.tasks (id, owner_id, title, task_date, task_time, status) val
 on conflict (id) do nothing;
 
 update public.tasks set is_deleted = true
- where id = 'aaaaaaaa-2222-2222-2222-222222222222';
-
-insert into public.device_tokens (user_id, token) values
-  ('11111111-1111-1111-1111-111111111111', 'ExponentPushToken[alice-device]'),
-  ('22222222-2222-2222-2222-222222222222', 'ExponentPushToken[bob-device]')
-on conflict (user_id, token) do nothing;
+  where id = 'aaaaaaaa-2222-2222-2222-222222222222';
 
 -- Supabase grants these to authenticated by default.
 grant select, insert, update, delete on all tables in schema public to authenticated;
 grant usage, select on all sequences in schema public to authenticated;
 grant select on all tables in schema auth to authenticated;
-
--- Notify fan-out configured (URL + vault-held anon key).
-insert into vault.secrets (name, secret)
-  values ('supabase_anon_key', 'test-anon-key');
-
-update public.collab_notify_config
-   set function_url = 'https://project-ref.supabase.co/functions/v1/notify-collab',
-       anon_key_secret_id = (select id from vault.secrets where name = 'supabase_anon_key' limit 1)
- where id = 1;
-
-select qa.check(
-  'A2 collab_notify_config row exists and is configured',
-  (select count(*) from public.collab_notify_config
-    where id = 1 and function_url is not null and anon_key_secret_id is not null) = 1
-);
 
 -- ===================== RLS as Alice (non-owner of Bob's task) ================
 set role authenticated;
@@ -164,48 +145,6 @@ begin
   perform qa.check(
     'B8 insert with spoofed owner_id raises 42501',
     v_code = '42501', 'sqlstate=' || v_code
-  );
-end $do$;
-
-do $do$
-declare v_code text;
-begin
-  begin
-    insert into public.device_tokens (user_id, token)
-    values ('22222222-2222-2222-2222-222222222222', 'ExponentPushToken[spoof]');
-    v_code := 'no-error';
-  exception when others then
-    v_code := sqlstate;
-  end;
-  perform qa.check(
-    'B9 registering a push token for another user raises 42501',
-    v_code = '42501', 'sqlstate=' || v_code
-  );
-end $do$;
-
-select qa.check(
-  'B10 device_tokens are self-only on SELECT',
-  (select count(*) from public.device_tokens) = 1
-    and (select count(*) from public.device_tokens
-          where user_id = '11111111-1111-1111-1111-111111111111') = 1,
-  'visible=' || (select count(*) from public.device_tokens)
-);
-
-select qa.check(
-  'B11 collab_notify_config is not readable by clients',
-  (select count(*) from public.collab_notify_config) = 0
-);
-
-do $do$
-declare v_rows int;
-begin
-  insert into public.device_tokens (user_id, token)
-  values ('11111111-1111-1111-1111-111111111111', 'ExponentPushToken[alice-device]')
-  on conflict (user_id, token) do update set created_at = now();
-  get diagnostics v_rows = row_count;
-  perform qa.check(
-    'B12 owner can upsert own device token (onConflict user_id,token)',
-    v_rows = 1, 'rows=' || v_rows
   );
 end $do$;
 
@@ -390,124 +329,143 @@ begin
   perform qa.check('D7 owner CAN complete own task', v_rows = 1, 'rows=' || v_rows);
 end $do$;
 
--- ===================== notify fan-out (pg_net) ===============================
-reset role;
-
+-- ===================== table properties =====================================
 select qa.check(
-  'E1 request INSERT fires request_received fan-out',
-  (select count(*) from net.calls where body->>'kind' = 'request_received') = 1,
-  'calls=' || (select count(*) from net.calls)
-);
-
-select qa.check(
-  'E2 pending->accepted fires request_accepted fan-out',
-  (select count(*) from net.calls where body->>'kind' = 'request_accepted') = 1
-);
-
-select qa.check(
-  'E3 pending->completed fires task_completed fan-out',
-  (select count(*) from net.calls where body->>'kind' = 'task_completed') = 1
-);
-
-select qa.check(
-  'E4 fan-out posts to the configured URL with the vault-held anon key',
-  (select count(*) from net.calls
-    where url = 'https://project-ref.supabase.co/functions/v1/notify-collab'
-      and headers->>'apikey' = 'test-anon-key'
-      and headers->>'Authorization' = 'Bearer test-anon-key') = 3
-);
-
--- E5: unconfigured -> no-op, writes unaffected.
-update public.collab_notify_config set function_url = null where id = 1;
-
-set test.uid = '11111111-1111-1111-1111-111111111111';
-set role authenticated;
-
-do $do$
-declare v_rows int;
-begin
-  update public.tasks set status = 'pending'
-   where id = 'aaaaaaaa-1111-1111-1111-111111111111';
-  update public.tasks set status = 'completed'
-   where id = 'aaaaaaaa-1111-1111-1111-111111111111';
-  get diagnostics v_rows = row_count;
-  perform qa.check('E5 writes succeed while fan-out is unconfigured', v_rows = 1, 'rows=' || v_rows);
-end $do$;
-
-reset role;
-
-select qa.check(
-  'E6 unconfigured fan-out makes no HTTP calls',
-  (select count(*) from net.calls) = 3,
-  'calls=' || (select count(*) from net.calls)
-);
-
--- E7: provider failure must never roll back the user write.
-update public.collab_notify_config
-   set function_url = 'https://boom.invalid/functions/v1/notify-collab'
- where id = 1;
-
-set test.uid = '11111111-1111-1111-1111-111111111111';
-set role authenticated;
-
-do $do$
-declare v_rows int;
-begin
-  update public.tasks set status = 'pending'
-   where id = 'aaaaaaaa-1111-1111-1111-111111111111';
-  update public.tasks set status = 'completed'
-   where id = 'aaaaaaaa-1111-1111-1111-111111111111';
-  get diagnostics v_rows = row_count;
-  perform qa.check(
-    'E7 fan-out exception is swallowed (write still committed)',
-    v_rows = 1, 'rows=' || v_rows
-  );
-end $do$;
-
-reset role;
-
-select qa.check(
-  'E8 a failing fan-out records no call and leaves status committed',
-  (select count(*) from net.calls) = 3
-    and (select status from public.tasks
-          where id = 'aaaaaaaa-1111-1111-1111-111111111111') = 'completed'
-);
-
-update public.collab_notify_config
-   set function_url = 'https://project-ref.supabase.co/functions/v1/notify-collab'
- where id = 1;
-
--- ===================== realtime + grants =====================================
-select qa.check(
-  'E9 tasks + collab_requests use REPLICA IDENTITY FULL (realtime DELETE auth)',
+  'E1 tasks + collab_requests use REPLICA IDENTITY FULL (realtime DELETE auth)',
   (select relreplident from pg_class where oid = 'public.tasks'::regclass) = 'f'
     and (select relreplident from pg_class
           where oid = 'public.collab_requests'::regclass) = 'f'
 );
 
 select qa.check(
-  'E10 realtime publication covers tasks / task_collaborators / collab_requests',
+  'E2 realtime publication covers tasks / task_collaborators / collab_requests',
   (select count(*) from pg_publication_tables
     where pubname = 'supabase_realtime'
       and tablename in ('tasks', 'task_collaborators', 'collab_requests')) = 3
 );
 
 select qa.check(
-  'E11 get_my_tasks is authenticated-only',
+  'E3 get_my_tasks is authenticated-only',
   has_function_privilege('authenticated', 'public.get_my_tasks(timestamptz)', 'execute')
     and not has_function_privilege('anon', 'public.get_my_tasks(timestamptz)', 'execute')
 );
 
 select qa.check(
-  'E12 RLS is enabled on every Phase 3 table',
+  'E4 RLS is enabled on every Phase 3 table',
   (select count(*) from pg_class
     where oid in ('public.profiles'::regclass, 'public.tasks'::regclass,
                   'public.task_collaborators'::regclass,
-                  'public.collab_requests'::regclass,
-                  'public.device_tokens'::regclass,
-                  'public.collab_notify_config'::regclass)
-      and relrowsecurity) = 6
+                  'public.collab_requests'::regclass)
+      and relrowsecurity) = 4
 );
+
+-- ===================== regression: unsynced-task share (23503) ===============
+-- collab_requests.task_id FKs to tasks(id). A task that was never pushed (e.g.
+-- the create op was silently dropped) cannot be shared; this is the exact
+-- failure the app reported before the sync fix.
+set test.uid = '11111111-1111-1111-1111-111111111111';
+set role authenticated;
+
+do $do$
+declare v_code text;
+begin
+  begin
+    insert into public.collab_requests
+      (from_uid, to_uid, to_email, task_id, task_title, status)
+    values ('11111111-1111-1111-1111-111111111111',
+            '22222222-2222-2222-2222-222222222222',
+            'bob@example.com',
+            'dddddddd-1111-1111-1111-111111111111',  -- never pushed
+            'Ghost task', 'pending');
+    v_code := 'no-error';
+  exception when others then
+    v_code := sqlstate;
+  end;
+  perform qa.check(
+    'F1 sharing a task that is not on the server raises 23503',
+    v_code = '23503', 'sqlstate=' || v_code
+  );
+end $do$;
+
+do $do$
+declare v_code text;
+begin
+  begin
+    insert into public.tasks (id, owner_id, title, task_date, task_time, status)
+    values ('dddddddd-1111-1111-1111-111111111111',
+            '11111111-1111-1111-1111-111111111111',
+            'Ghost task', '2026-10-02', '', 'pending');  -- '' -> time column
+    v_code := 'accepted-as-empty-string';
+  exception when others then
+    v_code := sqlstate;
+  end;
+  perform qa.check(
+    'F2 empty-string task_time is rejected by the time column (22007)',
+    v_code = '22007', 'sqlstate=' || v_code
+  );
+end $do$;
+
+-- The fix: push sends NULL (not '') and upserts, so the row lands and the share
+-- then succeeds.
+do $do$
+declare v_rows int;
+begin
+  insert into public.tasks (id, owner_id, title, task_date, task_time, status)
+  values ('dddddddd-1111-1111-1111-111111111111',
+          '11111111-1111-1111-1111-111111111111',
+          'Ghost task', '2026-10-02', null, 'pending')
+  on conflict (id) do update set title = excluded.title;
+  get diagnostics v_rows = row_count;
+  perform qa.check(
+    'F3 normalized (NULL) task_time lets the create succeed',
+    v_rows = 1, 'rows=' || v_rows
+  );
+end $do$;
+
+do $do$
+declare v_rows int;
+begin
+  insert into public.collab_requests
+    (from_uid, to_uid, to_email, task_id, task_title, status)
+  values ('11111111-1111-1111-1111-111111111111',
+          '22222222-2222-2222-2222-222222222222',
+          'bob@example.com',
+          'dddddddd-1111-1111-1111-111111111111',
+          'Ghost task', 'pending');
+  get diagnostics v_rows = row_count;
+  perform qa.check(
+    'F4 sharing succeeds once the task has been pushed',
+    v_rows = 1, 'rows=' || v_rows
+  );
+end $do$;
+
+-- The upsert used by the fix is idempotent (re-delivered create is harmless).
+do $do$
+declare v_rows int;
+begin
+  insert into public.tasks (id, owner_id, title, task_date, task_time, status,
+                            is_deleted, updated_at)
+  values ('dddddddd-1111-1111-1111-111111111111',
+          '11111111-1111-1111-1111-111111111111',
+          'Ghost task v2', '2026-10-02', null, 'completed', false, now())
+  on conflict (id) do update set
+    title = excluded.title,
+    status = excluded.status,
+    is_deleted = excluded.is_deleted,
+    updated_at = excluded.updated_at;
+  get diagnostics v_rows = row_count;
+  perform qa.check(
+    'F5 upsert (onConflict id) is idempotent and never duplicates the task',
+    v_rows = 1
+      and (select count(*) from public.tasks
+            where id = 'dddddddd-1111-1111-1111-111111111111') = 1
+      and (select status from public.tasks
+            where id = 'dddddddd-1111-1111-1111-111111111111') = 'completed',
+    'rows=' || v_rows
+  );
+end $do$;
+
+reset role;
 
 -- ===================== results ==============================================
 \echo ''
@@ -519,5 +477,3 @@ select count(*) filter (where ok) as passed,
        count(*) as total
   from qa.results;
 select label as failing_checks from qa.results where not ok;
-
-

@@ -1,45 +1,26 @@
-# Phase 3 QA — Collaboration (Steps 3.1–3.7)
+# Phase 3 QA — Collaboration (Steps 3.1–3.5, 3.6)
 
 Owner-only tasks shared via `task_collaborators` (tasks are NEVER duplicated),
 RLS-enforced read-only collaborator access, realtime sync, request inbox,
-read-only UI, push fan-out.
+read-only UI. (Push notifications are deferred to Phase 3.7.)
 
 ## 0. Preconditions
 
-1. Migrations **001 → 005** applied in order in the Supabase Dashboard SQL
+1. Migrations **001 → 004** applied in order in the Supabase Dashboard SQL
    editor (same flow as 001/002; no CLI linked in this repo):
    - `001_init_schema.sql`
    - `002_add_is_deleted.sql`
    - `20261001190000_phase3_collab.sql` (003)
    - `20261001190500_phase3_get_my_tasks.sql` (004)
-   - `20261001191000_phase3_notify.sql` (005)
 2. Probe before running tests:
    ```sql
    select * from public.get_my_tasks(null) limit 1;  -- must NOT raise PGRST202
-   select count(*) from public.device_tokens;        -- must NOT raise 42P01
    ```
 3. Two test accounts (owner **A**, collaborator **B**) signed in on two
-   physical devices (push tokens don't exist on simulators/emulators).
-   Grab ids:
+   devices. Grab ids:
    ```sql
    select id, email from auth.users;  -- A_ID, B_ID
    ```
-4. Push wiring (Step 3.7 only; skip for A–E if unconfigured — the trigger
-   no-ops when `collab_notify_config.function_url` is NULL):
-   - `notify-collab` deployed: `supabase functions deploy notify-collab`
-   - anon key stored: `select vault.create_secret('<ANON-KEY>', 'supabase_anon_key');`
-   - config pointed:
-     ```sql
-     update public.collab_notify_config
-     set function_url = 'https://<PROJECT-REF>.supabase.co/functions/v1/notify-collab',
-         anon_key_secret_id = (
-           select id from vault.decrypted_secrets
-           where name = 'supabase_anon_key' limit 1
-         )
-     where id = 1;
-     ```
-   - EAS projectId set (`Constants.expoConfig.extra.eas.projectId`), dev build
-     installed, push permission granted on both devices.
 
 ## Offline migration validation (run this before touching the Dashboard)
 
@@ -51,25 +32,20 @@ Postgres first:
 KEEP=1 ./supabase/qa/run.sh   # keep the container to poke at
 ```
 
-It stubs the Supabase-only pieces (`auth.users`, `auth.uid()`, `vault`,
-`pg_net` with a recording `net.http_post`), applies **001 → 005**, re-applies
-003/004/005 to prove idempotency, then runs the assertions in
-`supabase/qa/90_checks.sql`.
+It stubs the Supabase-only pieces (`auth.users`, `auth.uid()`, `vault`),
+applies **001 → 004**, re-applies 003/004 to prove idempotency, then runs the
+assertions in `supabase/qa/90_checks.sql`.
 
-**Last run: 41 passed / 0 failed, zero ERROR lines.** Coverage:
+**Last run: 33 passed / 0 failed, zero ERROR lines.** Coverage:
 
 | Group | What it proves |
 |-------|----------------|
-| A | `handle_new_user` creates profiles; notify config row exists |
-| B | profiles readable by any authenticated user; non-owner SELECT/UPDATE/DELETE denied; spoofed `owner_id` / `task_collaborators` / `device_tokens` inserts → 42501 |
+| A | `handle_new_user` creates profiles |
+| B | profiles readable by any authenticated user; non-owner SELECT/UPDATE/DELETE denied; spoofed `owner_id` / `task_collaborators` inserts → 42501 |
 | C | owner CAN add a collaborator; collaborator SELECTs the single (never duplicated) row but UPDATE/DELETE affect 0 rows; `get_my_tasks` returns own+shared with `is_shared`, `owner_name`, `HH:MM` time and an incremental `p_since` cursor |
 | D | request lifecycle: sender insert (pending only), receiver accept (trigger auto-adds collaborator), sender UPDATE → 0 rows |
-| E | fan-out fires for all three events with the vault-held anon key; no-op when unconfigured; a failing provider is swallowed so the write still commits; REPLICA IDENTITY FULL; realtime publication; `get_my_tasks` is authenticated-only; RLS enabled on all six tables |
-
-Migration 005 tolerates `pg_net` being unavailable (`create extension` is
-wrapped in an exception-guarded `DO` block and logs a NOTICE), so a SQL-editor
-run can never abort on it — enable the extension in
-Dashboard → Database → Extensions for push to actually deliver.
+| E | REPLICA IDENTITY FULL; realtime publication; `get_my_tasks` is authenticated-only; RLS enabled on all four tables |
+| F | regression: sharing a task that never reached the server raises **23503**; `''` `task_time` is rejected by the `time` column (**22007**) so it must be sent as `NULL`; once pushed the share insert succeeds; the `create` upsert is idempotent |
 
 ## RLS denial semantics (read this first)
 
@@ -203,67 +179,29 @@ where task_id = '<TASK_ID>' and user_id = '<B_ID>';
 
 ---
 
-## Test F — push fan-out (Step 3.7, requires §0.4 wiring)
+## Regression — `Key is not present in table "tasks"` (23503) on share
 
-Covers: `device_tokens` RLS, `notify_collab_event` trigger, `notify-collab`
-function, Expo Push Service delivery.
+Reported when sending a share request for a task that had never reached the
+server. Two independent causes, both fixed in `src/services/syncService.ts`:
 
-### F0 — token registration
+1. **Op collapsing stranded the task.** A queued `create` was collapsed into the
+   task's newest op, so a later `update`/`delete` was sent instead. PostgREST
+   reports a 0-row `UPDATE` as success, so the op was dequeued and the row was
+   never created server-side. Ops are now grouped per task and a pending
+   `create` is always sent as a full-state `upsert` (never collapsed; idempotent).
+2. **`task_time = ''` made the push fail.** Postgres rejects `''` for a `time`
+   column with `22007`, and the failing op was dropped. `''` is now normalized
+   to `NULL` before the write.
 
-1. Sign in as **A** and **B** on physical devices; grant push permission.
-2. Assert one row per device (self-only RLS — each user sees only theirs):
-   ```sql
-   select user_id, left(token, 24) from public.device_tokens;
-   -- >= 1 row for A_ID, >= 1 row for B_ID; tokens start 'ExponentPushToken['
-   ```
-3. **Pass** if both users have a token row after sign-in.
+Recovery for tasks already stranded by an earlier build:
+`ensureTaskSynced(taskId)` — called by `SearchUsersScreen` before inserting the
+request — flushes the queue, verifies the row is readable server-side and, if it
+is missing, re-enqueues a `create` from the local row (the authoritative state)
+and flushes again. A genuine failure now surfaces a friendly message instead of
+the raw FK error.
 
-### F1 — request_received (B gets push on A's share)
-
-1. As **A**: create task "QA push" and share with **B**.
-2. As **B** (app backgrounded): expect push **"New share request"**
-   (`senderName shared "QA push" with you`).
-3. **Pass** if B's device shows it (~seconds via pg_net → function → Expo).
-
-### F2 — request_accepted (A gets push on B's accept)
-
-1. As **B**: accept the request from F1 in the Inbox.
-2. As **A** (app backgrounded): expect push **"Share request accepted"**.
-3. Assert collaborator row exists (accept trigger, independent of push):
-   ```sql
-   select * from public.task_collaborators
-   where task_id = '<TASK_ID>' and user_id = '<B_ID>';
-   ```
-4. **Pass** if A gets the push AND the join row exists.
-
-### F3 — task_completed (B gets push on A's completion)
-
-1. As **A**: mark "QA push" completed.
-2. As **B** (app backgrounded): expect push **"Shared task completed"**.
-3. **Pass** if B's device shows it.
-
-### F4 — trigger never blocks writes (unconfigured / failing provider)
-
-1. Point config at a dead URL:
-   ```sql
-   update public.collab_notify_config
-   set function_url = 'https://127.0.0.1:9/nope' where id = 1;
-   ```
-2. As **A**: create + share + complete a task — all writes must **succeed
-   normally** (exception-guarded `perform`; 5 s `net.http_post` timeout).
-3. Restore `function_url` per §0.4.
-4. **Pass** if no write ever fails because of push.
-
-### F5 — stale token cleanup
-
-1. Uninstall the app on B's device (token becomes invalid) without sign-out.
-2. As **A**: share another task with **B** (fires `request_received`).
-3. Check function logs: Expo ticket `DeviceNotRegistered` → token row deleted.
-   ```sql
-   select * from public.device_tokens where user_id = '<B_ID>';
-   -- stale token row gone
-   ```
-4. **Pass** if the dead token is pruned after the next send.
+Harness group **F** covers the whole cycle: F1 reproduces the 23503, F2 proves the
+`22007` rejection, F3–F5 prove the normalized create and the idempotent upsert.
 
 ---
 
@@ -277,9 +215,10 @@ function, Expo Push Service delivery.
 | C — collaborator write denied (0 rows) | | |
 | D — collaborator toggle denied (UI + SQL) | | |
 | E — self-add to join table → 42501 | | |
-| F0 — token registration | | |
-| F1 — request_received push | | |
-| F2 — request_accepted push | | |
-| F3 — task_completed push | | |
-| F4 — trigger never blocks writes | | |
-| F5 — stale token cleanup | | |
+
+> **Push fan-out tests are deferred to Phase 3.7.** The push code is removed
+> from this branch but preserved in git history (`4278b30`, `53883bb`) and in
+> the `.kilo/worktrees/flash-lead` worktree. Re-enable by restoring migration
+> 005 (`20261001191000_phase3_notify.sql`), `supabase/functions/notify-collab/`,
+> `src/services/pushService.ts` and `src/components/NotificationsSheet.tsx`,
+> then configuring §0.4.

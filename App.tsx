@@ -13,7 +13,6 @@ import { getDb } from './src/db/database'
 import * as syncQueue from './src/db/syncQueue'
 import { syncAll } from './src/services/syncService'
 import * as realtimeService from './src/services/realtimeService'
-import { registerPushToken } from './src/services/pushService'
 import LoginScreen from './src/screens/auth/LoginScreen'
 import type { AuthStackParamList } from './src/navigation/types'
 import { colors } from './src/theme'
@@ -97,9 +96,7 @@ function AppSync({ user }: { user: import('@supabase/supabase-js').User | null }
     if (user) {
       realtimeService.subscribe(user.id)
       realtimeSubscribed.current = true
-      useCollabStore.getState().refreshPendingCount()
-      // Step 3.7: best-effort push registration (physical device only, warns).
-      void registerPushToken(user.id)
+       useCollabStore.getState().refreshPendingCount()
       void runSync()
     }
 

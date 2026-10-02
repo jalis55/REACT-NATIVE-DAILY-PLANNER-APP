@@ -14,11 +14,3 @@ export type ReadOnlyTask = {
  */
 export const isReadOnly = (task: ReadOnlyTask, meId: string): boolean =>
   task.owner_id !== meId || isPastDate(task.date)
-
-/**
- * Owner-only guard Phase 4 will rely on: alarms may only be scheduled on the
- * owning device for non-past tasks. Never schedule a collaborator's alarm on
- * the shared-with-me device — gate every scheduler with this.
- */
-export const canScheduleAlarm = (task: ReadOnlyTask, meId: string): boolean =>
-  !isReadOnly(task, meId)

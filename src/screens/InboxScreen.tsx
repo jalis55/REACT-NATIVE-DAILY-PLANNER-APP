@@ -53,7 +53,13 @@ export default function InboxScreen() {
       updateCollabRequestStatus(id, kind)
       setRequests((prev) => prev.filter((r) => r.id !== id))
       refreshPendingCount()
-    } catch { setError(kind === 'accepted' ? 'Accept failed. Try again.' : 'Reject failed. Try again.') }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      setError(kind === 'accepted'
+        ? `Accept failed: ${message}`
+        : `Reject failed: ${message}`)
+      console.error('collab request action failed:', err)
+    }
     finally { setActingId(null) }
   }, [actingId, refreshPendingCount])
 

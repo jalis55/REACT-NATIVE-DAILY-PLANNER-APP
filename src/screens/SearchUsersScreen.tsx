@@ -12,10 +12,12 @@ import { colors, radius, spacing } from '../theme'
 import {
   getTaskShareExclusions,
   isRequestAlreadySent,
+  isTaskNotSynced,
   searchProfileByEmail,
   sendCollabRequest,
   type ProfileSearchResult,
 } from '../lib/collab'
+import { ensureTaskSynced } from '../services/syncService'
 
 type Flash = { kind: 'error' | 'info'; text: string } | null
 
@@ -89,6 +91,21 @@ export default function SearchUsersScreen() {
     setSendingId(profile.id)
     setFlash(null)
     try {
+      // collab_requests.task_id FKs to tasks(id): the task must exist
+      // server-side first. Flush the queue and verify before inserting, so an
+      // unsynced task produces a clear message instead of a raw 23503.
+      const taskSync = await ensureTaskSynced(task.id)
+      if (!taskSync.synced) {
+        setFlash({
+          kind: 'error',
+          text:
+            taskSync.reason === 'network'
+              ? 'You appear to be offline. Connect to the internet, then try again.'
+              : 'This task hasn’t finished syncing. Pull to refresh, then try again.',
+        })
+        return
+      }
+
       await sendCollabRequest({
         fromUid: user.id,
         toUid: profile.id,
@@ -104,8 +121,17 @@ export default function SearchUsersScreen() {
         // Postgres 23505 — unique (from_uid, to_uid, task_id) already exists.
         setSent((prev) => new Set(prev).add(profile.id))
         setFlash({ kind: 'info', text: 'Request already sent' })
+      } else if (isTaskNotSynced(err)) {
+        // Raced with the pre-check (e.g. the task was deleted server-side).
+        setFlash({
+          kind: 'error',
+          text: 'This task hasn’t finished syncing. Pull to refresh, then try again.',
+        })
+        console.warn('sendCollabRequest: task missing server-side:', err)
       } else {
-        setFlash({ kind: 'error', text: 'Could not send the request. Try again.' })
+        const message = err instanceof Error ? err.message : String(err)
+        setFlash({ kind: 'error', text: `Could not send the request: ${message}` })
+        console.error('sendCollabRequest failed:', err)
       }
     } finally {
       setSendingId(null)

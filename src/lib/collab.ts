@@ -56,6 +56,23 @@ export function isRequestAlreadySent(error: unknown): boolean {
   return code === '23505' || /duplicate key value/i.test(message)
 }
 
+/**
+ * SQLSTATE 23503 — the FK `collab_requests.task_id -> tasks(id)` failed.
+ * The task isn't on the server yet (never pushed, or a push that silently
+ * failed). Callers should flush the sync queue and retry rather than
+ * surfacing the raw Postgres error.
+ */
+export function isTaskNotSynced(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const code = (error as { code?: string }).code
+  const message = (error as { message?: string }).message ?? ''
+  return (
+    code === '23503' ||
+    /violates foreign key constraint/i.test(message) ||
+    /Key is not present in table/i.test(message)
+  )
+}
+
 /** Spec query: incoming pending requests, newest first. */
 export async function fetchIncomingRequests(toUid: string) {
   const { data, error } = await supabase

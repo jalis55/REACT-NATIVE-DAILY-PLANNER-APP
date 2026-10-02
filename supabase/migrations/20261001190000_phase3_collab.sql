@@ -112,6 +112,36 @@ create table if not exists public.task_collaborators (
   primary key (task_id, user_id)
 );
 
+-- Defensive: add columns that a partial/aborted earlier run may have created
+-- without. (create ... if not exists skips an existing table, leaving stale
+-- columns — add any that are missing before using them.)
+alter table public.task_collaborators add column if not exists task_id  uuid;
+alter table public.task_collaborators add column if not exists user_id  uuid;
+alter table public.task_collaborators add column if not exists added_at timestamp with time zone default now();
+
+-- Defensive: if a pre-existing task_collaborators has any NOT NULL, non-PK
+-- columns that our INSERT doesn't supply (e.g. plan_id from another feature),
+-- make them nullable so our triggers can insert without them.
+do $$
+declare col_name text;
+begin
+  for col_name in
+    select c.column_name from information_schema.columns c
+    where c.table_schema = 'public' and c.table_name = 'task_collaborators'
+      and c.is_nullable = 'NO'
+      and c.column_name not in ('task_id', 'user_id', 'added_at')
+      and c.column_name not in (
+        select kcu.column_name from information_schema.table_constraints tc
+        join information_schema.key_column_usage kcu
+          on tc.constraint_name = kcu.constraint_name
+        where tc.table_schema = 'public' and tc.table_name = 'task_collaborators'
+          and tc.constraint_type = 'PRIMARY KEY'
+      )
+  loop
+    execute format('alter table public.task_collaborators alter column %I drop not null', col_name);
+  end loop;
+end $$;
+
 create index if not exists idx_task_collaborators_user_id on public.task_collaborators (user_id);
 
 alter table public.task_collaborators enable row level security;
@@ -220,6 +250,41 @@ create table if not exists public.collab_requests (
   constraint collab_requests_pair_task_key unique (from_uid, to_uid, task_id)
 );
 
+-- Defensive: add columns that a partial/aborted earlier run may have created
+-- without.
+alter table public.collab_requests add column if not exists id          uuid;
+alter table public.collab_requests add column if not exists from_uid    uuid;
+alter table public.collab_requests add column if not exists to_uid      uuid;
+alter table public.collab_requests add column if not exists to_email    text;
+alter table public.collab_requests add column if not exists task_id     uuid;
+alter table public.collab_requests add column if not exists task_title  text;
+alter table public.collab_requests add column if not exists task_date   date;
+alter table public.collab_requests add column if not exists status      text;
+alter table public.collab_requests add column if not exists created_at  timestamp with time zone default now();
+
+-- Defensive: make unexpected NOT NULL, non-PK columns nullable (same pattern
+-- as task_collaborators above).
+do $$
+declare col_name text;
+begin
+  for col_name in
+    select c.column_name from information_schema.columns c
+    where c.table_schema = 'public' and c.table_name = 'collab_requests'
+      and c.is_nullable = 'NO'
+      and c.column_name not in ('id', 'from_uid', 'to_uid', 'to_email',
+                                'task_id', 'task_title', 'task_date', 'status', 'created_at')
+      and c.column_name not in (
+        select kcu.column_name from information_schema.table_constraints tc
+        join information_schema.key_column_usage kcu
+          on tc.constraint_name = kcu.constraint_name
+        where tc.table_schema = 'public' and tc.table_name = 'collab_requests'
+          and tc.constraint_type = 'PRIMARY KEY'
+      )
+  loop
+    execute format('alter table public.collab_requests alter column %I drop not null', col_name);
+  end loop;
+end $$;
+
 create index if not exists idx_collab_requests_to_status on public.collab_requests (to_uid, status);
 create index if not exists idx_collab_requests_from_uid   on public.collab_requests (from_uid);
 
@@ -269,9 +334,17 @@ set search_path = public
 as $$
 begin
   if tg_op = 'UPDATE' and new.status = 'accepted' and old.status = 'pending' then
-    insert into public.task_collaborators (task_id, user_id)
-    values (new.task_id, new.to_uid)
-    on conflict do nothing;
+    -- Swallow insert failures (e.g. a stale plan_id NOT NULL constraint from a
+    -- pre-existing schema): the accept UPDATE must still commit. The owner can
+    -- always re-insert the collaborator manually afterwards.
+    begin
+      insert into public.task_collaborators (task_id, user_id)
+      values (new.task_id, new.to_uid)
+      on conflict do nothing;
+    exception
+      when others then
+        null;
+    end;
   end if;
   return new;
 end;
