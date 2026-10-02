@@ -2,7 +2,7 @@
 
 Owner-only tasks shared via `task_collaborators` (tasks are NEVER duplicated),
 RLS-enforced read-only collaborator access, realtime sync, request inbox,
-read-only UI. (Push notifications are deferred to Phase 3.7.)
+read-only UI.
 
 ## 0. Preconditions
 
@@ -206,6 +206,14 @@ Harness group **F** covers the whole cycle: F1 reproduces the 23503, F2 proves t
 ---
 
 ## Sign-off
+
+Notifications and alarms have been removed from the app. The following items
+were deleted:
+
+- `src/services/pushService.ts`
+- `src/components/NotificationsSheet.tsx`
+- `supabase/functions/notify-collab/index.ts`
+- `supabase/migrations/20261001191000_phase3_notify.sql`
 
 | Test | Result (pass/fail) | Notes |
 |------|--------------------|-------|

@@ -21,7 +21,7 @@ export default function TaskDetailScreen() {
   const [task, setTask] = useState<Task | null>(null)
   const [loaded, setLoaded] = useState(false)
 
-  // Same gating as TaskCard: static ✅/⬜, no edit/delete/alarm controls,
+  // Same gating as TaskCard: static ✅/⬜, no edit/delete/share controls,
   // 🔒 badge with the owner's name. UI-only — RLS enforces at the DB layer.
   const meId = user?.id ?? ''
   const readOnly = task ? isReadOnly(task, meId) : false

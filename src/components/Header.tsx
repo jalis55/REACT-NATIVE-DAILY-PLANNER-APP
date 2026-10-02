@@ -9,7 +9,6 @@ import {
 } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import NotificationsSheet from './NotificationsSheet'
 import { colors, radius, spacing } from '../theme'
 
 type Props = {
@@ -22,7 +21,6 @@ const SORT_OPTIONS = ['Time', 'Manual', 'Created'] as const
 export default function Header({ sortOption = 'Time', onSortChange }: Props) {
   const insets = useSafeAreaInsets()
   const [menuOpen, setMenuOpen] = useState(false)
-  const [notifsOpen, setNotifsOpen] = useState(false)
 
   return (
     <View style={[styles.wrap, { paddingTop: insets.top + spacing.md }]}>
@@ -80,17 +78,7 @@ export default function Header({ sortOption = 'Time', onSortChange }: Props) {
           </TouchableOpacity>
         </Modal>
 
-        <Pressable
-          style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
-          onPress={() => setNotifsOpen(true)}
-          accessibilityRole="button"
-          accessibilityLabel="Notifications"
-        >
-          <Ionicons name="notifications-outline" size={20} color={colors.inkSoft} />
-        </Pressable>
       </View>
-
-      <NotificationsSheet visible={notifsOpen} onClose={() => setNotifsOpen(false)} />
     </View>
   )
 }

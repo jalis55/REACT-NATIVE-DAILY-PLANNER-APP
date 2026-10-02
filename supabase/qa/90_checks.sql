@@ -1,6 +1,5 @@
 -- Phase 3 QA harness: functional + RLS assertions for migrations 001-004.
 -- Run as superuser (postgres) after the stub + migrations.
--- (Migration 005 / push notifications are deferred to Phase 3.7.)
 
 create schema if not exists qa;
 drop table if exists qa.results;
