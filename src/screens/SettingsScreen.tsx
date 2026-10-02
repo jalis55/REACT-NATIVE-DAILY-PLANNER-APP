@@ -11,11 +11,14 @@ import {
   View,
 } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
+import { useNavigation } from '@react-navigation/native'
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import Header from '../components/Header'
 import * as repository from '../db/repository'
 import type { DefaultTaskTemplate } from '../db/types'
 import { useAuthStore } from '../store/authStore'
 import { colors, radius, spacing } from '../theme'
+import type { MainStackParamList } from '../navigation/types'
 
 function initialsOf(name: string | null, email: string | null): string {
   const source = (name ?? email ?? '').trim()
@@ -29,6 +32,7 @@ export default function SettingsScreen() {
   const profile = useAuthStore((s) => s.profile)
   const user = useAuthStore((s) => s.user)
   const signOut = useAuthStore((s) => s.signOut)
+  const navigation = useNavigation<NativeStackNavigationProp<MainStackParamList>>()
 
   const [loggingOut, setLoggingOut] = useState(false)
   const [avatarFailed, setAvatarFailed] = useState(false)
@@ -127,6 +131,17 @@ export default function SettingsScreen() {
             ) : null}
           </View>
         </View>
+
+        <Pressable
+          style={({ pressed }) => [styles.settingItem, pressed && styles.settingItemPressed]}
+          onPress={() => navigation.navigate('TaskManagement')}
+          accessibilityRole="button"
+          accessibilityLabel="Manage tasks"
+        >
+          <Ionicons name="list-outline" size={20} color={colors.inkSoft} />
+          <Text style={styles.settingItemText}>Manage tasks</Text>
+          <Ionicons name="chevron-forward" size={18} color={colors.muted} />
+        </Pressable>
 
         <View style={styles.section}>
           <Text style={styles.eyebrow}>DEFAULT TASKS</Text>
@@ -258,6 +273,18 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.6 },
   logoutText: { fontSize: 14, fontWeight: '700', color: colors.danger },
   hint: { fontSize: 12, color: colors.inkSoft, textAlign: 'center', lineHeight: 17 },
+  settingItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    padding: spacing.lg,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  settingItemPressed: { opacity: 0.7 },
+  settingItemText: { fontSize: 15, fontWeight: '600', color: colors.ink, flex: 1 },
   defaultInputRow: {
     flexDirection: 'row',
     alignItems: 'center',

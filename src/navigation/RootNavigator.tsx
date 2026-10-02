@@ -12,6 +12,7 @@ import TodayScreen from '../screens/TodayScreen'
 import CalendarScreen from '../screens/CalendarScreen'
 import InboxScreen from '../screens/InboxScreen'
 import SettingsScreen from '../screens/SettingsScreen'
+import TaskManagementScreen from '../screens/TaskManagementScreen'
 import TaskDetailScreen from '../screens/TaskDetailScreen'
 import SearchUsersScreen from '../screens/SearchUsersScreen'
 import type { RootTabParamList, MainStackParamList } from './types'
@@ -90,6 +91,7 @@ export default function RootNavigator() {
           on top of the tabs (tabs themselves are unchanged). */}
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         <Stack.Screen name="Tabs" component={RootTabs} />
+        <Stack.Screen name="TaskManagement" component={TaskManagementScreen} />
         <Stack.Screen name="TaskDetail" component={TaskDetailScreen} />
         <Stack.Screen name="SearchUsers" component={SearchUsersScreen} />
       </Stack.Navigator>

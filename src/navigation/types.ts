@@ -9,6 +9,7 @@ export type MainStackParamList = {
   Tabs: undefined
   TaskDetail: { taskId: string }
   SearchUsers: { taskId: string }
+  TaskManagement: undefined
 }
 
 export type AuthStackParamList = {
