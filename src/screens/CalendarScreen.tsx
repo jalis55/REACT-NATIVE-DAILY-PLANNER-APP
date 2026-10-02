@@ -2,42 +2,67 @@ import { useCallback, useMemo, useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import { useFocusEffect, useNavigation } from '@react-navigation/native'
-import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import Header from '../components/Header'
 import SyncBanner from '../components/SyncBanner'
-import TaskCard from '../components/TaskCard'
+import FAB from '../components/FAB'
+import AddTaskSheet from '../components/AddTaskSheet'
 import { FilterChips } from './TodayScreen'
 import { useTasks } from '../store/TasksContext'
 import { useAuthStore } from '../store/authStore'
 import { syncAll } from '../services/syncService'
 import { isReadOnly } from '../lib/isReadOnly'
-import { colors, radius, spacing } from '../theme'
+import { badgePalette, colors, radius, spacing } from '../theme'
 import {
   dateKey,
-  daysInMonth,
-  firstWeekday,
   formatDateLabel,
   formatMonthLabel,
+  parseDateKey,
+  splitTimeLabel,
   todayKey,
   weekdaysShort,
 } from '../utils/date'
-import type { MainStackParamList, RootTabParamList } from '../navigation/types'
+import type { MainStackParamList } from '../navigation/types'
+import type { Task } from '../types'
 
-type Props = BottomTabScreenProps<RootTabParamList, 'Calendar'>
+/** Weekly rest day, accented red like the reference (Friday in this locale). */
+const REST_DAY = 5
 
-export default function CalendarScreen({ navigation }: Props) {
-  const { selectedDate, setSelectedDate, tasks, toggleTask, deleteTask, refresh } = useTasks()
-  const meId = useAuthStore((s) => s.user?.id ?? '')
+type Tone = { bg: string; fg: string }
+
+/** Gutter label for an hour: 13 -> "1 PM". */
+function hourLabel(hour: number): string {
+  const parts = splitTimeLabel(`${String(hour).padStart(2, '0')}:00`)
+  return parts ? `${parts.time.split(':')[0]} ${parts.period}` : ''
+}
+
+/** `key` moved by `days`, as a "YYYY-MM-DD" key. */
+function shiftKey(key: string, days: number): string {
+  const d = parseDateKey(key)
+  d.setDate(d.getDate() + days)
+  return dateKey(d.getFullYear(), d.getMonth(), d.getDate())
+}
+
+/** "YYYY-MM-DD" key of the Sunday that starts the week containing `key`. */
+function startOfWeek(key: string): string {
+  return shiftKey(key, -parseDateKey(key).getDay())
+}
+
+/** Hour (0-23) of a "HH:MM" time, or null when the task has no time. */
+function hourOf(time: string): number | null {
+  const [h] = time.split(':').map(Number)
+  return Number.isNaN(h) ? null : h
+}
+
+export default function CalendarScreen() {
   const stackNav = useNavigation<NativeStackNavigationProp<MainStackParamList>>()
-  const [filter, setFilter] = useState<'all' | 'mine' | 'shared'>('all')
+  const { selectedDate, setSelectedDate, tasks, addTask, toggleTask, refresh } = useTasks()
+  const meId = useAuthStore((s) => s.user?.id ?? '')
 
-  const visibleTasks = useMemo(() => {
-    const dayTasks = tasks.filter((t) => t.date === selectedDate)
-    if (filter === 'mine') return dayTasks.filter((t) => t.owner_id === meId)
-    if (filter === 'shared') return dayTasks.filter((t) => t.owner_id !== meId)
-    return dayTasks
-  }, [tasks, selectedDate, filter, meId])
+  const [filter, setFilter] = useState<'all' | 'mine' | 'shared'>('all')
+  const [sheetOpen, setSheetOpen] = useState(false)
+
+  const today = todayKey()
 
   useFocusEffect(
     useCallback(() => {
@@ -45,39 +70,109 @@ export default function CalendarScreen({ navigation }: Props) {
       refresh()
     }, [refresh]),
   )
-  const [cursor, setCursor] = useState(() => {
-    const [y, m] = selectedDate.split('-').map(Number)
-    return { year: y, month: m - 1 }
-  })
 
-  const today = todayKey()
-
-  const cells = useMemo(() => {
-    const lead = firstWeekday(cursor.year, cursor.month)
-    const total = daysInMonth(cursor.year, cursor.month)
-    const out: (number | null)[] = []
-    for (let i = 0; i < lead; i += 1) out.push(null)
-    for (let d = 1; d <= total; d += 1) out.push(d)
-    return out
-  }, [cursor])
-
-  const shiftMonth = (delta: number) => {
-    setCursor((c) => {
-      const dt = new Date(c.year, c.month + delta, 1)
-      return { year: dt.getFullYear(), month: dt.getMonth() }
+  // The strip always shows the selected day's week — a single source of truth,
+  // so it also follows a selection made on the Tasks tab with no syncing effect.
+  const week = useMemo(() => {
+    const start = parseDateKey(startOfWeek(selectedDate))
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i)
+      return {
+        key: dateKey(d.getFullYear(), d.getMonth(), d.getDate()),
+        day: d.getDate(),
+        weekday: d.getDay(),
+      }
     })
+  }, [selectedDate])
+
+  // A week can straddle two months — label it with its mid-week day.
+  const monthLabel = useMemo(() => {
+    const mid = parseDateKey((week[3] ?? week[0]).key)
+    return formatMonthLabel(mid.getFullYear(), mid.getMonth())
+  }, [week])
+
+  const visibleTasks = useMemo(() => {
+    if (filter === 'mine') return tasks.filter((t) => t.owner_id === meId)
+    if (filter === 'shared') return tasks.filter((t) => t.owner_id !== meId)
+    return tasks
+  }, [tasks, filter, meId])
+
+  // Stable pastel tone per task, so two tasks in one hour differ (see reference).
+  const toneOf = useMemo(() => {
+    const map = new Map<string, Tone>()
+    visibleTasks.forEach((t, i) => map.set(t.id, badgePalette[i % badgePalette.length]))
+    return map
+  }, [visibleTasks])
+
+  const allDay = useMemo(() => visibleTasks.filter((t) => hourOf(t.time) === null), [visibleTasks])
+
+  // Contiguous rows spanning the day's timed range, so the gaps between events
+  // still read as time (like the reference). A day with no timed tasks shows no
+  // rows at all rather than a wall of empty hours. Uses `tasks` (not the
+  // filtered list) so the grid does not jump when the filter changes.
+  const hours = useMemo(() => {
+    const timed = tasks.map((t) => hourOf(t.time)).filter((h): h is number => h !== null)
+    if (timed.length === 0) return []
+    const from = Math.min(...timed)
+    const to = Math.max(...timed)
+    return Array.from({ length: to - from + 1 }, (_, i) => from + i)
+  }, [tasks])
+
+  // Past days can be browsed but not edited (matches isReadOnly / the old guard).
+  const editable = selectedDate >= today
+
+  // Paging the strip moves the selection, so there is no second date to keep
+  // in sync (and the agenda always matches the highlighted day).
+  const shiftWeek = (delta: number) => {
+    setSelectedDate(shiftKey(selectedDate, delta * 7))
   }
 
   const goToday = () => {
-    const [y, m] = today.split('-').map(Number)
-    setCursor({ year: y, month: m - 1 })
+    setSelectedDate(today)
   }
 
-  const pick = (day: number) => {
-    const key = dateKey(cursor.year, cursor.month, day)
-    if (key < today) return
-    setSelectedDate(key)
-    navigation.navigate('Today')
+  const renderBlock = (task: Task) => {
+    const tone = toneOf.get(task.id) ?? badgePalette[0]
+    const readOnly = isReadOnly(task, meId)
+    const mine = task.owner_id === meId
+    const title = mine || !task.owner_name ? task.title : `${task.title} · ${task.owner_name}`
+
+    return (
+      <Pressable
+        key={task.id}
+        onPress={() => stackNav.navigate('TaskDetail', { taskId: task.id })}
+        style={[styles.block, { backgroundColor: tone.bg, borderLeftColor: tone.fg }]}
+        accessibilityRole="button"
+        accessibilityLabel={`Open ${task.title || 'task'}`}
+      >
+        <Text
+          numberOfLines={1}
+          style={[styles.blockText, { color: tone.fg }, task.isCompleted && styles.blockTextDone]}
+        >
+          {task.isCompleted ? '✓ ' : ''}
+          {title || 'Untitled task'}
+        </Text>
+
+        {readOnly ? (
+          <Ionicons name="lock-closed" size={12} color={tone.fg} />
+        ) : (
+          <Pressable
+            onPress={() => toggleTask(task.id)}
+            disabled={!editable}
+            hitSlop={8}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: task.isCompleted }}
+            accessibilityLabel={`Toggle ${task.title}`}
+          >
+            <Ionicons
+              name={task.isCompleted ? 'checkmark-circle' : 'ellipse-outline'}
+              size={17}
+              color={tone.fg}
+            />
+          </Pressable>
+        )}
+      </Pressable>
+    )
   }
 
   return (
@@ -86,34 +181,26 @@ export default function CalendarScreen({ navigation }: Props) {
       <Header />
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <View style={styles.section}>
-          <Text style={styles.eyebrow}>YOUR SCHEDULE</Text>
-          <Text style={styles.h2}>Pick a day</Text>
-          <Text style={styles.sub}>Tap a date to open its task list.</Text>
-        </View>
-
-        <FilterChips filter={filter} onChange={setFilter} />
-
         <View style={styles.card}>
           <View style={styles.head}>
             <Pressable
-              onPress={() => shiftMonth(-1)}
+              onPress={() => shiftWeek(-1)}
               style={styles.navBtn}
-              accessibilityLabel="Previous month"
+              accessibilityLabel="Previous week"
             >
               <Ionicons name="chevron-back" size={18} color={colors.inkSoft} />
             </Pressable>
 
-            <Text style={styles.month}>{formatMonthLabel(cursor.year, cursor.month)}</Text>
+            <Text style={styles.month}>{monthLabel}</Text>
 
             <View style={styles.headRight}>
-              <Pressable onPress={goToday} style={styles.todayBtn}>
+              <Pressable onPress={goToday} style={styles.todayBtn} accessibilityLabel="Go to today">
                 <Text style={styles.todayText}>TODAY</Text>
               </Pressable>
               <Pressable
-                onPress={() => shiftMonth(1)}
+                onPress={() => shiftWeek(1)}
                 style={styles.navBtn}
-                accessibilityLabel="Next month"
+                accessibilityLabel="Next week"
               >
                 <Ionicons name="chevron-forward" size={18} color={colors.inkSoft} />
               </Pressable>
@@ -121,86 +208,97 @@ export default function CalendarScreen({ navigation }: Props) {
           </View>
 
           <View style={styles.weekRow}>
-            {weekdaysShort().map((d) => (
-              <Text key={d} style={styles.weekday}>
-                {d}
-              </Text>
+            {week.map((d) => (
+              <View key={`label-${d.key}`} style={styles.weekCell}>
+                <Text style={[styles.weekday, d.weekday === REST_DAY && styles.weekdayRest]}>
+                  {weekdaysShort()[d.weekday].toUpperCase()}
+                </Text>
+              </View>
             ))}
           </View>
 
-          <View style={styles.grid}>
-            {cells.map((day, i) => {
-              if (day === null) return <View key={`empty-${i}`} style={styles.cell} />
-              const key = dateKey(cursor.year, cursor.month, day)
-              const isSelected = key === selectedDate
-              const isToday = key === today
-              const isPast = key < today
+          <View style={styles.weekRow}>
+            {week.map((d) => {
+              const isSelected = d.key === selectedDate
+              const isToday = d.key === today && !isSelected
+              const isRest = d.weekday === REST_DAY && !isSelected && !isToday
               return (
-                <Pressable
-                  key={key}
-                  disabled={isPast}
-                  onPress={() => pick(day)}
-                  style={[
-                    styles.cell,
-                    styles.dayBtn,
-                    isSelected && styles.daySelected,
-                    isToday && !isSelected && styles.dayToday,
-                    isPast && styles.dayPast,
-                  ]}
-                >
-                  <Text
+                <View key={d.key} style={styles.weekCell}>
+                  <Pressable
+                    onPress={() => setSelectedDate(d.key)}
                     style={[
-                      styles.dayText,
-                      isSelected && styles.dayTextSelected,
-                      isToday && !isSelected && styles.dayTextToday,
-                      isPast && styles.dayTextPast,
+                      styles.dayBtn,
+                      isToday && styles.dayToday,
+                      isSelected && styles.daySelected,
                     ]}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isSelected }}
+                    accessibilityLabel={`${weekdaysShort()[d.weekday]} ${d.day}`}
                   >
-                    {day}
-                  </Text>
-                  {isToday && !isSelected && <View style={styles.todayDot} />}
-                </Pressable>
+                    <Text
+                      style={[
+                        styles.dayText,
+                        isRest && styles.dayTextRest,
+                        isToday && styles.dayTextToday,
+                        isSelected && styles.dayTextSelected,
+                      ]}
+                    >
+                      {d.day}
+                    </Text>
+                  </Pressable>
+                </View>
               )
             })}
-
-            <View style={styles.dayTasks}>
-              <Text style={styles.dayTasksTitle}>
-                {selectedDate === today ? 'Today' : formatDateLabel(selectedDate)}
-              </Text>
-              {visibleTasks.length === 0 ? (
-                <Text style={styles.dayTasksEmpty}>
-                  {filter === 'shared'
-                    ? 'No tasks shared with you for this day yet.'
-                    : 'No tasks for this day yet.'}
-                </Text>
-              ) : (
-                <View style={styles.dayTasksList}>
-                  {visibleTasks.map((task, index) => {
-                    const ro = isReadOnly(task, meId)
-                    return (
-                      <TaskCard
-                        key={task.id}
-                        task={task}
-                        index={index}
-                        editable={selectedDate >= today}
-                        readOnly={ro}
-                        onToggle={() => toggleTask(task.id)}
-                        onEdit={() => {}}
-                        onDelete={() => deleteTask(task.id)}
-                        onShare={() => {
-                          if (ro) return
-                          stackNav.navigate('SearchUsers', { taskId: task.id })
-                        }}
-                        onOpen={() => stackNav.navigate('TaskDetail', { taskId: task.id })}
-                      />
-                    )
-                  })}
-                </View>
-              )}
-            </View>
           </View>
         </View>
+
+        <FilterChips filter={filter} onChange={setFilter} />
+
+        <View style={styles.agenda}>
+          <Text style={styles.agendaTitle}>
+            {selectedDate === today ? 'Today' : formatDateLabel(selectedDate)}
+          </Text>
+
+          {visibleTasks.length === 0 && (
+            <Text style={styles.empty}>
+              {filter === 'shared'
+                ? 'No tasks shared with you for this day yet.'
+                : 'Nothing planned for this day yet — tap + to add one.'}
+            </Text>
+          )}
+
+          {allDay.length > 0 && (
+            <View style={styles.hourRow}>
+              <Text style={styles.hourLabel}>All day</Text>
+              <View style={styles.slots}>{allDay.map(renderBlock)}</View>
+            </View>
+          )}
+
+          {hours.map((hour) => {
+            const blocks = visibleTasks.filter((t) => hourOf(t.time) === hour)
+            return (
+              <View key={hour} style={styles.hourRow}>
+                <Text style={styles.hourLabel}>{hourLabel(hour)}</Text>
+                <View style={styles.slots}>{blocks.map(renderBlock)}</View>
+              </View>
+            )
+          })}
+        </View>
       </ScrollView>
+
+      {editable && <FAB onPress={() => setSheetOpen(true)} />}
+
+      <AddTaskSheet
+        visible={sheetOpen}
+        mode="add"
+        initialTitle=""
+        initialTime=""
+        onSubmit={(title, time) => {
+          addTask(title, time)
+          setSheetOpen(false)
+        }}
+        onClose={() => setSheetOpen(false)}
+      />
     </View>
   )
 }
@@ -209,73 +307,110 @@ const CELL = `${100 / 7}%`
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.app },
-  content: { padding: spacing.lg, paddingBottom: 60, gap: spacing.xl },
-  section: { gap: 6 },
-  eyebrow: { fontSize: 11, fontWeight: '700', letterSpacing: 1.6, color: colors.inkSoft },
-  h2: { fontSize: 24, fontWeight: '800', letterSpacing: -0.4, color: colors.ink },
-  sub: { fontSize: 13, color: colors.inkSoft },
+  content: { padding: spacing.lg, paddingBottom: 120, gap: spacing.md },
   card: {
     backgroundColor: colors.surface,
     borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.line,
-    padding: spacing.md,
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.sm,
   },
   head: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: spacing.md,
+    paddingHorizontal: spacing.xs,
+    marginBottom: spacing.sm,
   },
   headRight: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   navBtn: {
-    width: 40,
-    height: 40,
+    width: 36,
+    height: 36,
     borderRadius: radius.sm,
-    backgroundColor: colors.app,
     alignItems: 'center',
     justifyContent: 'center',
   },
   month: { fontSize: 15, fontWeight: '700', color: colors.ink },
   todayBtn: {
-    height: 40,
-    paddingHorizontal: spacing.md,
+    height: 36,
+    paddingHorizontal: spacing.sm,
     borderRadius: radius.sm,
     alignItems: 'center',
     justifyContent: 'center',
   },
   todayText: { fontSize: 11, fontWeight: '700', letterSpacing: 1, color: colors.brandStrong },
-  weekRow: { flexDirection: 'row' },
+  weekRow: { flexDirection: 'row', alignItems: 'center' },
+  weekCell: { width: CELL, alignItems: 'center' },
   weekday: {
-    width: CELL,
-    textAlign: 'center',
-    paddingBottom: 8,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '700',
-    letterSpacing: 0.6,
-    textTransform: 'uppercase',
+    letterSpacing: 0.5,
     color: colors.muted,
+    marginBottom: 2,
   },
-  grid: { flexDirection: 'row', flexWrap: 'wrap' },
-  cell: { width: CELL, height: 44, alignItems: 'center', justifyContent: 'center' },
-  dayBtn: { borderRadius: radius.sm },
+  weekdayRest: { color: colors.danger },
+  dayBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   daySelected: { backgroundColor: colors.brand },
   dayToday: { backgroundColor: colors.brandSoft },
-  dayPast: { opacity: 0.45 },
-  dayText: { fontSize: 14, fontWeight: '600', color: colors.inkSoft },
-  dayTextSelected: { color: '#FFFFFF' },
-  dayTextToday: { color: colors.brandStrong },
-  dayTextPast: { color: colors.muted },
-  dayTasks: { gap: spacing.sm },
-  dayTasksTitle: { fontSize: 16, fontWeight: '800', color: colors.ink },
-  dayTasksEmpty: { fontSize: 13, color: colors.inkSoft },
-  dayTasksList: { gap: spacing.md },
-  todayDot: {
-    position: 'absolute',
-    bottom: 5,
-    width: 5,
-    height: 5,
-    borderRadius: 2.5,
-    backgroundColor: colors.brand,
+  dayText: { fontSize: 16, fontWeight: '600', color: colors.ink },
+  dayTextRest: { color: colors.danger },
+  dayTextToday: { color: colors.brandStrong, fontWeight: '700' },
+  dayTextSelected: { color: '#FFFFFF', fontWeight: '700' },
+  agenda: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.line,
+    overflow: 'hidden',
+    paddingBottom: spacing.sm,
   },
+  agendaTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.ink,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.md,
+  },
+  empty: {
+    fontSize: 13,
+    color: colors.inkSoft,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+  },
+  hourRow: {
+    flexDirection: 'row',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.line,
+    minHeight: 58,
+    paddingRight: spacing.md,
+  },
+  hourLabel: {
+    width: 56,
+    paddingTop: spacing.sm,
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.inkSoft,
+    textAlign: 'center',
+  },
+  slots: { flex: 1, gap: 4, paddingTop: spacing.sm, paddingBottom: spacing.sm },
+  block: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    borderLeftWidth: 3,
+    borderRadius: 4,
+    paddingLeft: spacing.sm,
+    paddingRight: spacing.sm,
+    paddingVertical: 8,
+    minHeight: 34,
+  },
+  blockText: { flex: 1, fontSize: 13, fontWeight: '700' },
+  blockTextDone: { opacity: 0.55, textDecorationLine: 'line-through' },
 })
