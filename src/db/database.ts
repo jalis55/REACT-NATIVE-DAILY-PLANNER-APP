@@ -9,7 +9,7 @@ import type {
 } from './types'
 
 const DB_NAME = 'taskcollab.db'
-const SCHEMA_VERSION = 3
+const SCHEMA_VERSION = 4
 
 let db: SQLite.SQLiteDatabase | null = null
 
@@ -106,6 +106,7 @@ export function initDb(database: SQLite.SQLiteDatabase): void {
   `)
 
   migrateV3(database)
+  migrateV4(database)
 }
 
 /**
@@ -141,6 +142,17 @@ function migrateV3(database: SQLite.SQLiteDatabase): void {
     CREATE INDEX IF NOT EXISTS idx_collab_requests_from_uid ON collab_requests(from_uid);
     CREATE INDEX IF NOT EXISTS idx_tasks_is_shared ON tasks(is_shared);
   `)
+}
+
+/**
+ * Phase 4 (schema version 4): Notification/alarm columns.
+ * Additive migration only — NEVER reset/drop user data.
+ */
+function migrateV4(database: SQLite.SQLiteDatabase): void {
+  ensureColumn(database, 'tasks', 'reminder_offset_minutes', 'INTEGER')
+  ensureColumn(database, 'tasks', 'notification_id', 'TEXT')
+  ensureColumn(database, 'tasks', 'sound', 'INTEGER NOT NULL DEFAULT 1')
+  ensureColumn(database, 'tasks', 'vibration', 'INTEGER NOT NULL DEFAULT 1')
 }
 
 export function getAllTasks(date: string): TaskRow[] {

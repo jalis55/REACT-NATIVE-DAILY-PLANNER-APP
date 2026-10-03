@@ -16,12 +16,16 @@ import type { TaskRow, DefaultTaskTemplate } from '../db/types'
 import type { Task } from '../types'
 import { uuidv4 } from '../utils/uuid'
 import { todayKey } from '../utils/date'
+import { scheduleTaskNotification, cancelTaskNotifications, rescheduleTaskNotification } from '../services/notificationService'
 
 export type NewTaskInput = {
   title: string
   taskDate: string
   taskTime: string
   isCompleted: boolean
+  reminderOffsetMinutes?: number
+  sound?: boolean
+  vibration?: boolean
 }
 
 export type TaskUpdate = Partial<{
@@ -30,6 +34,9 @@ export type TaskUpdate = Partial<{
   taskDate: string
   status: 'pending' | 'completed'
   isDeleted: boolean
+  reminderOffsetMinutes: number | undefined
+  sound: boolean
+  vibration: boolean
 }>
 
 function nowISO(): string {
@@ -60,6 +67,10 @@ function taskRowToTask(row: TaskRow): Task {
     date: row.task_date,
     is_shared: row.is_shared === 1,
     owner_name: row.owner_name ?? null,
+    reminder_offset_minutes: row.reminder_offset_minutes ?? undefined,
+    notification_id: row.notification_id ?? undefined,
+    sound: row.sound === 1,
+    vibration: row.vibration === 1,
   }
 }
 
@@ -79,6 +90,12 @@ export function createTask(input: NewTaskInput): Task {
   const ownerId = getOwnerId()
   const now = nowISO()
   const id = uuidv4()
+  const reminderOffset = input.reminderOffsetMinutes ?? 0
+  const sound = input.sound === undefined ? true : input.sound
+  const vibration = input.vibration === undefined ? true : input.vibration
+  const hasTime = input.taskTime !== undefined && input.taskTime.trim() !== ''
+  const isAlarm: boolean = reminderOffset === 0 && hasTime
+  
   const taskRow: TaskRow = {
     id,
     owner_id: ownerId,
@@ -91,6 +108,9 @@ export function createTask(input: NewTaskInput): Task {
     owner_name: null,
     updated_at: now,
     created_at: now,
+    reminder_offset_minutes: reminderOffset,
+    sound: sound ? 1 : 0,
+    vibration: vibration ? 1 : 0,
   }
   upsertTask(taskRow)
 
@@ -104,6 +124,27 @@ export function createTask(input: NewTaskInput): Task {
     updated_at: now,
   })
 
+  // Schedule notification if task has a time
+  if (input.taskTime && input.taskTime.trim() !== '') {
+    const task = taskRowToTask(taskRow)
+    scheduleTaskNotification(task, {
+      reminderOffsetMinutes: reminderOffset,
+      isAlarm,
+      sound: sound as boolean,
+      vibration: vibration as boolean,
+    }).then((notificationId) => {
+      if (notificationId) {
+        const db = getDb()
+        db.runSync(
+          'UPDATE tasks SET notification_id = ? WHERE id = ?',
+          [notificationId, id],
+        )
+      }
+    }).catch((err) => {
+      console.warn('Failed to schedule notification:', err)
+    })
+  }
+
   return taskRowToTask(taskRow)
 }
 
@@ -116,6 +157,14 @@ export function updateTask(taskId: string, patch: TaskUpdate): Task | null {
   if (existing.owner_id !== ownerId) return null
 
   const now = nowISO()
+  
+  // Determine notification settings
+  const reminderOffset = patch.reminderOffsetMinutes !== undefined 
+    ? patch.reminderOffsetMinutes 
+    : existing.reminder_offset_minutes ?? 0
+  const sound = patch.sound !== undefined ? patch.sound : (existing.sound === 1)
+  const vibration = patch.vibration !== undefined ? patch.vibration : (existing.vibration === 1)
+  
   const updatedRow: TaskRow = {
     ...existing,
     title: patch.title ?? existing.title,
@@ -124,8 +173,44 @@ export function updateTask(taskId: string, patch: TaskUpdate): Task | null {
     status: patch.status ?? existing.status,
     is_deleted: patch.isDeleted !== undefined ? (patch.isDeleted ? 1 : 0) : existing.is_deleted,
     updated_at: now,
+    reminder_offset_minutes: reminderOffset,
+    sound: sound ? 1 : 0,
+    vibration: vibration ? 1 : 0,
   }
    upsertTask(updatedRow)
+
+  // Handle notification rescheduling
+  const newTaskTime = patch.taskTime ?? existing.task_time
+  const hasTime = newTaskTime && newTaskTime.trim() !== ''
+  
+  if (hasTime) {
+    const isAlarm = reminderOffset === 0
+    // Reschedule notification
+    rescheduleTaskNotification(taskRowToTask(updatedRow), {
+      reminderOffsetMinutes: reminderOffset,
+      isAlarm,
+      sound,
+      vibration,
+    }).then((notificationId) => {
+      if (notificationId) {
+        const db = getDb()
+        db.runSync(
+          'UPDATE tasks SET notification_id = ? WHERE id = ?',
+          [notificationId, taskId],
+        )
+      }
+    }).catch((err) => {
+      console.warn('Failed to reschedule notification:', err)
+    })
+  } else {
+    // No time - cancel notification
+    cancelTaskNotifications(taskId).catch((err) => {
+      console.warn('Failed to cancel notification:', err)
+    })
+    // Clear notification_id
+    const db = getDb()
+    db.runSync('UPDATE tasks SET notification_id = NULL WHERE id = ?', [taskId])
+  }
 
   // Local default task never leaves this device — skip the sync queue.
   if (!isDefaultTaskId(taskId)) {
@@ -151,6 +236,11 @@ export function deleteTask(taskId: string): void {
   if (!existing || existing.owner_id !== ownerId) return
   const now = nowISO()
    softDeleteTask(taskId, ownerId, now)
+
+  // Cancel any scheduled notifications
+  cancelTaskNotifications(taskId).catch((err) => {
+    console.warn('Failed to cancel notification on delete:', err)
+  })
 
   // Local default task never leaves this device — skip the sync queue.
   if (!isDefaultTaskId(taskId)) {

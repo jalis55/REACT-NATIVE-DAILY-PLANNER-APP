@@ -15,11 +15,24 @@
         }
       ],
       "expo-font",
-      "expo-sqlite"
+      "expo-sqlite",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "color": "#1A73E8"
+        }
+      ],
+      "expo-task-manager",
+      "expo-background-fetch"
     ],
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.planner.app"
+      "bundleIdentifier": "com.planner.app",
+      "infoPlist": {
+        "NSUserNotificationsUsageDescription": "This app sends task reminders and alarms",
+        "UIBackgroundModes": ["fetch", "remote-notification"]
+      }
     },
     "android": {
       "package": "com.planner.app",
@@ -29,7 +42,14 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/planner.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.USE_EXACT_ALARM",
+        "android.permission.VIBRATE",
+        "android.permission.POST_NOTIFICATIONS"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"

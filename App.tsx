@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Platform, StatusBar, StyleSheet, View } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { NavigationContainer } from '@react-navigation/native'
@@ -13,7 +13,11 @@ import { getDb } from './src/db/database'
 import * as syncQueue from './src/db/syncQueue'
 import { syncAll } from './src/services/syncService'
 import * as realtimeService from './src/services/realtimeService'
+import { setupNotificationChannels, setupNotificationListeners, requestNotificationPermissions, registerBackgroundTasks } from './src/services/notificationService'
+import { updateTask, getTask } from './src/db/repository'
+import { rescheduleTaskNotification } from './src/services/notificationService'
 import LoginScreen from './src/screens/auth/LoginScreen'
+import AlarmScreen from './src/components/AlarmScreen'
 import type { AuthStackParamList } from './src/navigation/types'
 import { colors } from './src/theme'
 
@@ -37,6 +41,8 @@ function AuthStackScreen() {
 
 export default function App() {
   const { session, loading, user } = useAuthStore()
+  const [alarmTask, setAlarmTask] = useState<import('./src/services/notificationService').TaskNotificationContent | null>(null)
+  const [reminderTask, setReminderTask] = useState<import('./src/services/notificationService').TaskNotificationContent | null>(null)
 
   if (loading) {
     return <Splash />
@@ -56,6 +62,49 @@ export default function App() {
     )
   }
 
+  // Initialize notification listeners
+  useEffect(() => {
+    const listeners = setupNotificationListeners(
+      (data) => setAlarmTask(data),
+      (data) => setReminderTask(data),
+    )
+
+    // Request permissions and set up channels/background tasks on app start
+    void (async () => {
+      const { granted } = await requestNotificationPermissions()
+      if (granted) {
+        await setupNotificationChannels()
+      }
+      await registerBackgroundTasks()
+    })()
+
+    return () => {
+      listeners.remove()
+    }
+  }, [])
+
+  const handleAlarmDismiss = (taskId: string, completed: boolean) => {
+    setAlarmTask(null)
+    if (completed) {
+      void updateTask(taskId, { status: 'completed' })
+    }
+  }
+
+  const handleAlarmSnooze = (taskId: string, minutes: number) => {
+    setAlarmTask(null)
+    const task = getTask(taskId)
+    if (!task) return
+    // Reschedule the alarm at an absolute time (now + snooze), firing a true
+    // alarm rather than reusing the task's original clock time.
+    const snoozeUntil = new Date(Date.now() + minutes * 60_000)
+    void rescheduleTaskNotification(task, {
+      isAlarm: true,
+      sound: task.sound !== false,
+      vibration: task.vibration !== false,
+      snoozeUntil,
+    })
+  }
+
   return (
     <SafeAreaProvider>
       <TasksProvider>
@@ -65,6 +114,14 @@ export default function App() {
         />
         <AppSync user={user} />
         <RootNavigator />
+        {/* Alarm screen overlay — mounted only when an alarm is active */}
+        {alarmTask && (
+          <AlarmScreen
+            taskData={alarmTask}
+            onDismiss={handleAlarmDismiss}
+            onSnooze={handleAlarmSnooze}
+          />
+        )}
       </TasksProvider>
     </SafeAreaProvider>
   )

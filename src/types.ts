@@ -13,4 +13,9 @@ export type Task = {
   is_shared: boolean
   /** Owner display name for shared tasks (denormalized at pull). */
   owner_name?: string | null
+  /** Notification/alarm settings */
+  reminder_offset_minutes?: number // 0 = alarm at exact time, >0 = reminder before, undefined = no notification
+  notification_id?: string // Expo notification identifier
+  sound?: boolean
+  vibration?: boolean
 }

@@ -18,6 +18,11 @@ export type TaskRow = {
    * tasks table defines this column (rows coming from sync simply lack it).
    */
   created_at?: string
+  /** Notification/alarm settings (local-only columns) */
+  reminder_offset_minutes?: number // 0 = alarm at exact time, >0 = reminder before, null = no notification
+  notification_id?: string // Expo notification identifier
+  sound?: number // 0/1
+  vibration?: number // 0/1
 }
 
 export type SyncOp = 'create' | 'update' | 'delete'

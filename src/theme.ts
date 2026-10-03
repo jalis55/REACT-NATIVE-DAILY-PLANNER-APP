@@ -9,6 +9,9 @@ export const colors = {
   brandStrong: '#16A34A',
   brandSoft: '#E8F5EC',
   danger: '#EF4444',
+  dangerSoft: '#FEF2F2',
+  success: '#22C55E',
+  successSoft: '#F0FDF4',
 } as const
 
 // Rotating pastel tones for the task time badge (matches the web redesign).
