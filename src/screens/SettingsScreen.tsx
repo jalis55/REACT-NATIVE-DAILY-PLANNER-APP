@@ -12,7 +12,8 @@ import {
 import { Ionicons } from '@expo/vector-icons'
 import Header from '../components/Header'
 import { useAuthStore } from '../store/authStore'
-import { clearAllDefaults } from '../db/repository'
+import { clearAllDefaults, resetAllTasks } from '../db/repository'
+import { useTasks } from '../store/TasksContext'
 import { colors, radius, spacing } from '../theme'
 
 function initialsOf(name: string | null, email: string | null): string {
@@ -27,6 +28,7 @@ export default function SettingsScreen() {
   const profile = useAuthStore((s) => s.profile)
   const user = useAuthStore((s) => s.user)
   const signOut = useAuthStore((s) => s.signOut)
+  const { refresh } = useTasks()
   const [loggingOut, setLoggingOut] = useState(false)
   const [avatarFailed, setAvatarFailed] = useState(false)
 
@@ -60,7 +62,7 @@ export default function SettingsScreen() {
   const confirmClearDefaults = () => {
     Alert.alert(
       'Clear all defaults?',
-      'This will remove all default task templates and "Plan your day" placeholders. Tasks you created from templates will NOT be deleted.',
+      'Removes your default task templates, every task generated from them, and the "Plan your day" placeholders. Tasks you created manually are kept.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -68,7 +70,40 @@ export default function SettingsScreen() {
           style: 'destructive',
           onPress: () => {
             clearAllDefaults()
-            Alert.alert('Done', 'All defaults cleared. Restart the app for a fresh start.')
+            refresh()
+            Alert.alert('Done', 'Defaults cleared.')
+          },
+        },
+      ],
+    )
+  }
+
+  const confirmResetAll = () => {
+    Alert.alert(
+      'Delete ALL your tasks?',
+      'This permanently removes every task you created — on this device AND on the server. This cannot be undone. Tasks shared with you are not affected.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete everything',
+          style: 'destructive',
+          onPress: () => {
+            Alert.alert(
+              'Are you sure?',
+              'Last chance — all your tasks will be gone.',
+              [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                  text: 'Yes, delete all',
+                  style: 'destructive',
+                  onPress: () => {
+                    resetAllTasks()
+                    refresh()
+                    Alert.alert('Done', 'All your tasks have been deleted.')
+                  },
+                },
+              ],
+            )
           },
         },
       ],
@@ -152,7 +187,21 @@ export default function SettingsScreen() {
         </Pressable>
 
         <Text style={styles.hint}>
-          Removes default templates and &ldquo;Plan your day&rdquo; placeholders. Your created tasks are safe.
+          Removes default templates, tasks generated from them, and &ldquo;Plan your day&rdquo; placeholders. Manually created tasks are kept.
+        </Text>
+
+        <Pressable
+          style={({ pressed }) => [styles.dangerBtn, pressed && styles.pressed]}
+          onPress={confirmResetAll}
+          accessibilityRole="button"
+          accessibilityLabel="Delete all tasks"
+        >
+          <Ionicons name="nuclear-outline" size={18} color={colors.danger} />
+          <Text style={styles.dangerBtnText}>Delete ALL your tasks (full reset)</Text>
+        </Pressable>
+
+        <Text style={styles.hint}>
+          Removes every task you created, everywhere — server included. Use this for a completely fresh start.
         </Text>
 
         <Text style={styles.hint}>

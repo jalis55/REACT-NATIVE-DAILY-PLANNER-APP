@@ -26,6 +26,8 @@ export type NewTaskInput = {
   reminderOffsetMinutes?: number
   sound?: boolean
   vibration?: boolean
+  /** 'template' for default-task pre-fill (cleared with defaults), else unset. */
+  source?: string
 }
 
 export type TaskUpdate = Partial<{
@@ -111,6 +113,7 @@ export function createTask(input: NewTaskInput): Task {
     reminder_offset_minutes: reminderOffset,
     sound: sound ? 1 : 0,
     vibration: vibration ? 1 : 0,
+    source: input.source ?? null,
   }
   upsertTask(taskRow)
 
@@ -343,9 +346,65 @@ export function updateDefaultTaskTemplate(id: string, title: string, taskTime: s
   )
 }
 
-// Clear all default tasks and templates for a fresh start
+/**
+ * Clear all default-task related data for a fresh start:
+ *  1. Tasks generated from templates (source = 'template') — soft-deleted and
+ *     enqueued so the delete propagates to the server (a hard local DELETE
+ *     would be restored by the next sync pull).
+ *  2. The template definitions themselves.
+ *  3. Local-only "Plan your day" placeholders + their sync-queue rows.
+ */
 export function clearAllDefaults(): void {
   const db = getDb()
+  const now = nowISO()
+
+  const templateRows = db.getAllSync<{ id: string; owner_id: string }>(
+    "SELECT id, owner_id FROM tasks WHERE source = 'template' AND is_deleted = 0",
+  )
+  for (const row of templateRows) {
+    softDeleteTask(row.id, row.owner_id, now)
+    enqueueOp(row.id, 'delete', {
+      id: row.id,
+      owner_id: row.owner_id,
+      is_deleted: 1,
+      updated_at: now,
+    })
+    void cancelTaskNotifications(row.id)
+  }
+
+  db.execSync(`
+    DELETE FROM default_task_templates;
+    DELETE FROM tasks WHERE id LIKE 'default:%';
+    DELETE FROM sync_queue WHERE task_id LIKE 'default:%';
+  `)
+}
+
+/**
+ * Full reset: delete EVERY task I own (synced, so server rows go too),
+ * plus templates and placeholders. Shared read-only tasks are left alone —
+ * they belong to other users. Used for a true fresh start.
+ */
+export function resetAllTasks(): void {
+  const ownerId = getOwnerId()
+  const db = getDb()
+  const now = nowISO()
+
+  const myRows = db.getAllSync<{ id: string }>(
+    'SELECT id FROM tasks WHERE is_deleted = 0 AND owner_id = ?',
+    [ownerId],
+  )
+  for (const row of myRows) {
+    if (isDefaultTaskId(row.id)) continue
+    softDeleteTask(row.id, ownerId, now)
+    enqueueOp(row.id, 'delete', {
+      id: row.id,
+      owner_id: ownerId,
+      is_deleted: 1,
+      updated_at: now,
+    })
+    void cancelTaskNotifications(row.id)
+  }
+
   db.execSync(`
     DELETE FROM default_task_templates;
     DELETE FROM tasks WHERE id LIKE 'default:%';

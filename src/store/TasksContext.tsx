@@ -87,6 +87,7 @@ export function TasksProvider({ children }: { children: ReactNode }) {
                       taskDate: date,
                       taskTime: t.task_time,
                       isCompleted: false,
+                      source: 'template',
                     }),
                   )
                 }

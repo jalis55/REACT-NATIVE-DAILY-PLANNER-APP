@@ -9,7 +9,7 @@ import type {
 } from './types'
 
 const DB_NAME = 'taskcollab.db'
-const SCHEMA_VERSION = 4
+const SCHEMA_VERSION = 5
 
 let db: SQLite.SQLiteDatabase | null = null
 
@@ -107,6 +107,7 @@ export function initDb(database: SQLite.SQLiteDatabase): void {
 
   migrateV3(database)
   migrateV4(database)
+  migrateV5(database)
 }
 
 /**
@@ -155,6 +156,15 @@ function migrateV4(database: SQLite.SQLiteDatabase): void {
   ensureColumn(database, 'tasks', 'vibration', 'INTEGER NOT NULL DEFAULT 1')
 }
 
+/**
+ * Phase 5 (schema version 5): task origin marker.
+ * 'template' = created by default-task pre-fill (clearable with defaults),
+ * NULL = created manually or unknown (older rows). Local-only — never synced.
+ */
+function migrateV5(database: SQLite.SQLiteDatabase): void {
+  ensureColumn(database, 'tasks', 'source', 'TEXT')
+}
+
 export function getAllTasks(date: string): TaskRow[] {
   const db = getDb()
   return db.getAllSync<TaskRow>(
@@ -200,6 +210,27 @@ export function upsertTask(task: TaskRow): void {
       task.is_shared ?? 0,
       task.owner_name ?? null,
       task.updated_at,
+    ],
+  )
+  // Local-only columns: written only when provided (non-null). Sync pulls
+  // rebuild rows without them, so a plain assignment would wipe alarm
+  // settings and the 'template' source marker on every pull. Omitting them
+  // from the INSERT above also lets fresh rows fall back to column defaults.
+  db.runSync(
+    `UPDATE tasks SET
+       reminder_offset_minutes = COALESCE(?, reminder_offset_minutes),
+       notification_id = COALESCE(?, notification_id),
+       sound = COALESCE(?, sound),
+       vibration = COALESCE(?, vibration),
+       source = COALESCE(?, source)
+     WHERE id = ?`,
+    [
+      task.reminder_offset_minutes ?? null,
+      task.notification_id ?? null,
+      task.sound ?? null,
+      task.vibration ?? null,
+      task.source ?? null,
+      task.id,
     ],
   )
 }

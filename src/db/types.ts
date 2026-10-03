@@ -23,6 +23,8 @@ export type TaskRow = {
   notification_id?: string // Expo notification identifier
   sound?: number // 0/1
   vibration?: number // 0/1
+  /** Local-only: 'template' when created by default-task pre-fill, null otherwise. */
+  source?: string | null
 }
 
 export type SyncOp = 'create' | 'update' | 'delete'
