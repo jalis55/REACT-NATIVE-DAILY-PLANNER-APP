@@ -8,6 +8,10 @@
       "distribution": "internal",
       "android": {
         "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://uzislxfgsbxgctiglonm.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_xFNf7LAciX56K1dn5li2rQ_wBw-zodB"
       }
     },
     "preview": {
@@ -16,6 +20,10 @@
       },
       "ios": {
         "simulator": true
+      },
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://uzislxfgsbxgctiglonm.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_xFNf7LAciX56K1dn5li2rQ_wBw-zodB"
       }
     },
     "production": {
@@ -24,6 +32,10 @@
       },
       "ios": {
         "simulator": false
+      },
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://uzislxfgsbxgctiglonm.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_xFNf7LAciX56K1dn5li2rQ_wBw-zodB"
       }
     }
   },

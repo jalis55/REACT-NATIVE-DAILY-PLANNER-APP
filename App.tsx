@@ -44,25 +44,9 @@ export default function App() {
   const [alarmTask, setAlarmTask] = useState<import('./src/services/notificationService').TaskNotificationContent | null>(null)
   const [reminderTask, setReminderTask] = useState<import('./src/services/notificationService').TaskNotificationContent | null>(null)
 
-  if (loading) {
-    return <Splash />
-  }
-
-  if (!session) {
-    return (
-      <SafeAreaProvider>
-        <NavigationContainer>
-          <StatusBar
-            barStyle="dark-content"
-            backgroundColor={Platform.OS === 'android' ? colors.surface : undefined}
-          />
-          <AuthStackScreen />
-        </NavigationContainer>
-      </SafeAreaProvider>
-    )
-  }
-
-  // Initialize notification listeners
+  // Initialize notification listeners.
+  // NOTE: this hook MUST run before any early return — React requires a stable
+  // hook order across renders (early returns above it caused a launch crash).
   useEffect(() => {
     const listeners = setupNotificationListeners(
       (data) => setAlarmTask(data),
@@ -82,6 +66,24 @@ export default function App() {
       listeners.remove()
     }
   }, [])
+
+  if (loading) {
+    return <Splash />
+  }
+
+  if (!session) {
+    return (
+      <SafeAreaProvider>
+        <NavigationContainer>
+          <StatusBar
+            barStyle="dark-content"
+            backgroundColor={Platform.OS === 'android' ? colors.surface : undefined}
+          />
+          <AuthStackScreen />
+        </NavigationContainer>
+      </SafeAreaProvider>
+    )
+  }
 
   const handleAlarmDismiss = (taskId: string, completed: boolean) => {
     setAlarmTask(null)

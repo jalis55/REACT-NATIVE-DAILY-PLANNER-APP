@@ -327,17 +327,15 @@ export function setupNotificationListeners(
 }
 
 /**
- * Register background fetch task to reschedule alarms on boot/timezone change
+ * Define background/notification task handlers.
+ *
+ * IMPORTANT (Expo requirement): TaskManager.defineTask must execute at the
+ * top level of the app entry point (global scope), NOT inside a component
+ * or effect — otherwise the OS cannot find the handler when it relaunches
+ * the app headlessly for a background fetch. Called from index.ts.
  */
-export async function registerBackgroundTasks(): Promise<void> {
-  // Register background fetch
-  await BackgroundFetch.registerTaskAsync(BACKGROUND_FETCH_TASK, {
-    minimumInterval: 60 * 15, // 15 minutes
-    stopOnTerminate: false,
-    startOnBoot: true,
-  })
-
-  // Define the background fetch task
+export function defineBackgroundTasks(): void {
+  // Background fetch task — reschedule alarms periodically
   TaskManager.defineTask(BACKGROUND_FETCH_TASK, async () => {
     console.log('BackgroundFetch: Rescheduling alarms...')
     try {
@@ -350,7 +348,7 @@ export async function registerBackgroundTasks(): Promise<void> {
     }
   })
 
-  // Register notification task for background handling
+  // Notification task for background handling
   TaskManager.defineTask(NOTIFICATION_TASK, async ({ data, error }) => {
     if (error) {
       console.error('NotificationTask: Error', error)
@@ -359,6 +357,19 @@ export async function registerBackgroundTasks(): Promise<void> {
     if (data) {
       console.log('NotificationTask: Received', data)
     }
+  })
+}
+
+/**
+ * Register background fetch task to reschedule alarms on boot/timezone change.
+ * Requires defineBackgroundTasks() to have run first (see index.ts).
+ */
+export async function registerBackgroundTasks(): Promise<void> {
+  // Register background fetch
+  await BackgroundFetch.registerTaskAsync(BACKGROUND_FETCH_TASK, {
+    minimumInterval: 60 * 15, // 15 minutes
+    stopOnTerminate: false,
+    startOnBoot: true,
   })
 
   console.log('NotificationService: Background tasks registered')
