@@ -16,11 +16,29 @@ const NOTIFICATION_TASK = 'expo-notification-task'
 // Default reminder offset: at task time (0 minutes before)
 export const DEFAULT_REMINDER_OFFSET = 0
 
-// Alarm sound — use the system default so we don't depend on an asset that
-// must be bundled into the native project. A custom sound file (e.g.
-// 'alarm.caf' / 'alarm.mp3') would need to ship with the app via a config
-// plugin; 'default' plays the user's chosen default/alert sound cross-platform.
-const ALARM_SOUND = 'default'
+// Alarm sound — a traditional dual-tone alarm beep bundled with the app via
+// the expo-notifications config plugin `sounds` option (see app.json). The
+// plugin copies it to android/app/src/main/res/raw/alarm.wav and the iOS
+// bundle. Android resolves it by basename and silently falls back to the
+// default sound if the resource is missing, so this can never crash.
+const ALARM_SOUND = 'alarm.wav'
+
+// Alarm channel id. Android notification channels are IMMUTABLE once created
+// (including their sound), so whenever the alarm sound/vibration changes we
+// ship it under a NEW channel id — otherwise existing installs keep ringing
+// with the old channel's settings. The old channel is left in place so
+// notifications already scheduled against it still fire.
+const ALARM_CHANNEL_ID = 'alarms_v2'
+
+// ~30 s of pulsing vibration roughly matching the 30 s alarm sound. Android
+// plays the channel's vibration pattern exactly once per notification, so it
+// has to cover the whole ring when the app is backgrounded. (When the app is
+// in the foreground the AlarmScreen keeps vibrating until dismissed.)
+const ALARM_VIBRATION_PATTERN: number[] = (() => {
+  const pattern = [0]
+  for (let i = 0; i < 25; i++) pattern.push(800, 400)
+  return pattern
+})()
 
 export interface TaskNotificationContent {
   taskId: string
@@ -34,13 +52,22 @@ export interface TaskNotificationContent {
 
 // Configure notification behavior
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldPlaySound: true,
-    shouldSetBadge: true,
-    shouldShowBanner: true,
-    shouldShowList: true,
-  }),
+  handleNotification: async (notification) => {
+    const data = notification.request.content.data as { isAlarm?: boolean } | undefined
+    // When an alarm arrives in the foreground, the full-screen AlarmScreen
+    // mounts immediately and loops the alarm sound itself until dismissed —
+    // don't ALSO let the system play its one-shot sound on top of it.
+    // (Background/killed apps bypass this handler: the system plays the
+    // channel's 30 s alarm sound there.)
+    const isAlarm = data?.isAlarm === true
+    return {
+      shouldShowAlert: true,
+      shouldPlaySound: !isAlarm,
+      shouldSetBadge: true,
+      shouldShowBanner: true,
+      shouldShowList: true,
+    }
+  },
 })
 
 /**
@@ -72,12 +99,12 @@ export async function requestNotificationPermissions(): Promise<{
       allowAlert: true,
       allowBadge: true,
       allowSound: true,
-      channelId: 'alarms',
+      channelId: ALARM_CHANNEL_ID,
       channelName: 'Task Alarms',
       channelDescription: 'Alarms for scheduled tasks',
       importance: Notifications.AndroidImportance.MAX,
       enableVibrate: true,
-      vibrationPattern: [0, 500, 250, 500],
+      vibrationPattern: ALARM_VIBRATION_PATTERN,
       sound: ALARM_SOUND,
     },
   })
@@ -99,12 +126,13 @@ export async function getNotificationPermissionStatus(): Promise<Notifications.P
 export async function setupNotificationChannels(): Promise<void> {
   if (Platform.OS !== 'android') return
 
-  // High-importance alarm channel
-  await Notifications.setNotificationChannelAsync('alarms', {
+  // High-importance alarm channel: MAX importance gives a heads-up banner on
+  // the lock screen that plays the full alarm sound; the pattern covers ~30s.
+  await Notifications.setNotificationChannelAsync(ALARM_CHANNEL_ID, {
     name: 'Task Alarms',
-    description: 'Full-screen alarms for scheduled tasks',
+    description: 'Alarms for scheduled tasks (rings until you open the app)',
     importance: Notifications.AndroidImportance.MAX,
-    vibrationPattern: [0, 1000, 500, 1000],
+    vibrationPattern: ALARM_VIBRATION_PATTERN,
     sound: ALARM_SOUND,
     enableLights: true,
     lightColor: '#FF6B35',
@@ -180,7 +208,7 @@ export async function scheduleTaskNotification(
     return null
   }
 
-  const channelId = isAlarm ? 'alarms' : 'reminders'
+  const channelId = isAlarm ? ALARM_CHANNEL_ID : 'reminders'
   const category = isAlarm ? NOTIFICATION_CATEGORY_ALARM : NOTIFICATION_CATEGORY_REMINDER
 
   const title = isAlarm ? '⏰ Task Alarm' : '📋 Task Reminder'
@@ -202,16 +230,12 @@ export async function scheduleTaskNotification(
       categoryIdentifier: category,
       sound: sound ? (isAlarm ? ALARM_SOUND : 'default') : false,
       badge: 1,
-      vibrate: vibration && isAlarm ? [0, 1000, 500, 1000] : undefined,
-      // Android: full-screen intent for alarms
-      ...(Platform.OS === 'android' && isAlarm
-        ? {
-            channelId,
-            fullScreenIntent: true,
-            ongoing: true,
-            autoCancel: false,
-          }
-        : { channelId }),
+      vibrate: vibration && isAlarm ? ALARM_VIBRATION_PATTERN : undefined,
+      // NOTE: expo-notifications does NOT expose Android's full-screen intent
+      // (nor ongoing/autoCancel), so a backgrounded/killed app gets a MAX
+      // importance heads-up on the lock screen that plays the full 30 s alarm
+      // sound + vibration; tapping it opens the looping AlarmScreen.
+      ...(Platform.OS === 'android' ? { channelId } : {}),
     },
     trigger: {
       type: Notifications.SchedulableTriggerInputTypes.DATE,
@@ -295,6 +319,27 @@ export function handleNotificationResponse(
 }
 
 /**
+ * Called once on app start for taps that LAUNCHED a killed/backgrounded app.
+ * The live response listener only sees taps that happen after it registers,
+ * so a tap that cold-starts the app must be read from the stored response.
+ * The stored response is consumed here so the same alarm cannot re-open the
+ * AlarmScreen on every later launch. Returns the alarm to show, if any.
+ */
+export function consumeColdStartAlarm(): TaskNotificationContent | null {
+  try {
+    const last = Notifications.getLastNotificationResponse()
+    const data = last ? handleNotificationResponse(last) : null
+    // Always consume a task response we looked at — reminder taps have no
+    // cold-start UI and must not linger either.
+    if (data) Notifications.clearLastNotificationResponse()
+    return data?.isAlarm ? data : null
+  } catch (error) {
+    console.warn('Notifications: Failed to read cold-start response', error)
+    return null
+  }
+}
+
+/**
  * Set up notification listeners
  * Returns cleanup functions
  */
@@ -304,6 +349,12 @@ export function setupNotificationListeners(
 ): { remove: () => void } {
   const alarmListener = Notifications.addNotificationResponseReceivedListener((response) => {
     const data = handleNotificationResponse(response)
+    if (data) {
+      // Consume the stored response now that it is being handled — otherwise
+      // getLastNotificationResponse() would replay this same tap on the NEXT
+      // app launch and pop a stale AlarmScreen.
+      Notifications.clearLastNotificationResponse()
+    }
     if (data?.isAlarm) {
       onAlarm(data)
     } else if (data) {

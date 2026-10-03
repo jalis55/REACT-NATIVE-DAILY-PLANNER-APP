@@ -20,18 +20,26 @@
         "expo-notifications",
         {
           "icon": "./assets/notification-icon.png",
-          "color": "#1A73E8"
+          "color": "#1A73E8",
+          "sounds": [
+            "./assets/alarm.wav"
+          ]
         }
       ],
       "expo-task-manager",
-      "expo-background-fetch"
+      "expo-background-fetch",
+      "expo-audio",
+      "expo-asset"
     ],
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.planner.app",
       "infoPlist": {
         "NSUserNotificationsUsageDescription": "This app sends task reminders and alarms",
-        "UIBackgroundModes": ["fetch", "remote-notification"]
+        "UIBackgroundModes": [
+          "fetch",
+          "remote-notification"
+        ]
       }
     },
     "android": {

@@ -13,7 +13,7 @@ import { getDb } from './src/db/database'
 import * as syncQueue from './src/db/syncQueue'
 import { syncAll } from './src/services/syncService'
 import * as realtimeService from './src/services/realtimeService'
-import { setupNotificationChannels, setupNotificationListeners, requestNotificationPermissions, registerBackgroundTasks } from './src/services/notificationService'
+import { setupNotificationChannels, setupNotificationListeners, requestNotificationPermissions, registerBackgroundTasks, consumeColdStartAlarm } from './src/services/notificationService'
 import { updateTask, getTask } from './src/db/repository'
 import { rescheduleTaskNotification } from './src/services/notificationService'
 import LoginScreen from './src/screens/auth/LoginScreen'
@@ -52,6 +52,13 @@ export default function App() {
       (data) => setAlarmTask(data),
       (data) => setReminderTask(data),
     )
+
+    // A tap on an alarm notification can be what cold-started the app — the
+    // listener above misses taps made before it registered, so read (and
+    // consume) the stored response. Consuming prevents a previously tapped
+    // alarm from re-opening the AlarmScreen on later launches.
+    const coldStartAlarm = consumeColdStartAlarm()
+    if (coldStartAlarm) setAlarmTask(coldStartAlarm)
 
     // Request permissions and set up channels/background tasks on app start
     void (async () => {

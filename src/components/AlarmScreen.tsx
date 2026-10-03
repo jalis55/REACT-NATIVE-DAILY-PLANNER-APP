@@ -10,6 +10,7 @@ import {
 } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import * as Notifications from 'expo-notifications'
+import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio'
 import { colors, radius, spacing } from '../theme'
 import type { TaskNotificationContent } from '../services/notificationService'
 
@@ -24,6 +25,7 @@ export default function AlarmScreen({ taskData, onDismiss, onSnooze }: Props) {
   // output — using state in its own deps array causes an infinite
   // clear/recreate loop of the interval.
   const vibrationRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const playerRef = useRef<AudioPlayer | null>(null)
   const [snoozeVisible, setSnoozeVisible] = useState(false)
 
   // Handle hardware back button - prevent dismissing alarm
@@ -31,6 +33,43 @@ export default function AlarmScreen({ taskData, onDismiss, onSnooze }: Props) {
     const backHandler = BackHandler.addEventListener('hardwareBackPress', () => true)
     return () => backHandler.remove()
   }, [])
+
+  // Loop the alarm sound while this screen is mounted — a traditional alarm
+  // keeps ringing until the user acts. Mounted only for an active alarm, so
+  // the sound lives exactly as long as the alarm does.
+  useEffect(() => {
+    let cancelled = false
+    const player = createAudioPlayer(require('../../assets/alarm.wav'))
+    player.loop = true
+    playerRef.current = player
+
+    const start = () => {
+      if (!cancelled) player.play()
+    }
+    // An alarm must ring even on the iOS silent switch and keep ringing if
+    // the app is backgrounded mid-alarm.
+    void setAudioModeAsync({
+      playsInSilentMode: true,
+      shouldPlayInBackground: true,
+      interruptionMode: 'doNotMix',
+    }).then(start, start)
+
+    return () => {
+      cancelled = true
+      player.pause()
+      player.remove()
+      playerRef.current = null
+    }
+  }, [])
+
+  // Pause the ring while the snooze menu is open (mirrors the vibration
+  // behavior below) so the user can pick a snooze in peace.
+  useEffect(() => {
+    const player = playerRef.current
+    if (!player) return
+    if (snoozeVisible) player.pause()
+    else player.play()
+  }, [snoozeVisible])
 
   // Start/stop vibration while an alarm is mounted. The parent mounts this
   // component only when an alarm is active, so the effect runs only for an
@@ -59,35 +98,35 @@ export default function AlarmScreen({ taskData, onDismiss, onSnooze }: Props) {
     }
   }, [snoozeVisible])
 
-  const handleDismiss = useCallback(() => {
+  // Shared teardown for every way the alarm can end: stop ringing/vibrating
+  // and clear the delivered notification from the shade/lock screen.
+  const stopAlarm = useCallback(() => {
     Vibration.cancel()
     if (vibrationRef.current) {
       clearInterval(vibrationRef.current)
       vibrationRef.current = null
     }
+    playerRef.current?.pause()
+    void Notifications.dismissAllNotificationsAsync()
+  }, [])
+
+  const handleDismiss = useCallback(() => {
+    stopAlarm()
     onDismiss(taskData.taskId, false)
-  }, [taskData.taskId, onDismiss])
+  }, [taskData.taskId, onDismiss, stopAlarm])
 
   const handleComplete = useCallback(() => {
-    Vibration.cancel()
-    if (vibrationRef.current) {
-      clearInterval(vibrationRef.current)
-      vibrationRef.current = null
-    }
+    stopAlarm()
     onDismiss(taskData.taskId, true)
-  }, [taskData.taskId, onDismiss])
+  }, [taskData.taskId, onDismiss, stopAlarm])
 
   const handleSnooze = useCallback(
     (minutes: number) => {
-      Vibration.cancel()
-      if (vibrationRef.current) {
-        clearInterval(vibrationRef.current)
-        vibrationRef.current = null
-      }
+      stopAlarm()
       setSnoozeVisible(false)
       onSnooze(taskData.taskId, minutes)
     },
-    [taskData.taskId, onSnooze],
+    [taskData.taskId, onSnooze, stopAlarm],
   )
 
   const showSnoozeOptions = useCallback(() => {
