@@ -12,6 +12,7 @@ import {
 import type { TaskRow } from '../db/types'
 import { useSyncStore } from '../store/syncStore'
 import { useAuthStore } from '../store/authStore'
+import { useTaskRefreshStore } from '../store/taskRefreshStore'
 
 export async function syncAll(): Promise<{ pushed: number; pulled: number; success: boolean }> {
   const pushResult = await push()
@@ -84,7 +85,17 @@ async function applyRemoteOp(op: QueueEntry, ownerId: string): Promise<void> {
   const payload = op.payload
 
   if (op.op === 'delete') {
-    const { error } = await supabase.from('tasks').update({ is_deleted: true }).eq('id', op.taskId)
+    // MUST bump updated_at: collaborators receive changes via `updated_at >
+    // p_since` (pull) and drop realtime events whose updated_at isn't newer
+    // than the local row. Without the bump the soft-delete is invisible to
+    // every other device (QA gap: test B2 "owner delete → collaborator").
+    const updatedAt =
+      typeof payload.updated_at === 'string' ? payload.updated_at : new Date().toISOString()
+    const { error } = await supabase
+      .from('tasks')
+      .update({ is_deleted: true, updated_at: updatedAt })
+      .eq('id', op.taskId)
+      .eq('owner_id', ownerId)
     if (error) throw error
     return
   }
@@ -177,6 +188,12 @@ export async function pull(): Promise<{ pulled: number; success: boolean }> {
     setLastSync(now)
 
     useSyncStore.getState().setLastSync(new Date().toISOString())
+    // Pull writes (completions, soft-deletes, edits from other devices) land
+    // without any realtime event — bump the refresh trigger so open screens
+    // re-query the local DB instead of waiting for the next focus.
+    if (pulled > 0) {
+      useTaskRefreshStore.getState().refresh()
+    }
     return { pulled, success: true }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)

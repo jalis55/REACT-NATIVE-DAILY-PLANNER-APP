@@ -14,6 +14,7 @@ import * as syncQueue from './src/db/syncQueue'
 import { syncAll } from './src/services/syncService'
 import * as realtimeService from './src/services/realtimeService'
 import { setupNotificationChannels, setupNotificationListeners, requestNotificationPermissions, registerBackgroundTasks, consumeColdStartAlarm } from './src/services/notificationService'
+import { useNotificationSettings } from './src/store/notificationSettings'
 import { updateTask, getTask } from './src/db/repository'
 import { rescheduleTaskNotification } from './src/services/notificationService'
 import LoginScreen from './src/screens/auth/LoginScreen'
@@ -62,6 +63,9 @@ export default function App() {
 
     // Request permissions and set up channels/background tasks on app start
     void (async () => {
+      // Persisted notification settings must be loaded first — channels are
+      // created for the user's selected sounds.
+      await Promise.resolve(useNotificationSettings.persist.rehydrate())
       const { granted } = await requestNotificationPermissions()
       if (granted) {
         await setupNotificationChannels()

@@ -7,7 +7,7 @@ import { getIncomingCollabRequests, updateCollabRequestStatus, upsertCollabReque
 import type { CollabRequestRow } from '../db/types'
 import { useAuthStore } from '../store/authStore'
 import { useCollabStore } from '../store/collabStore'
-import { acceptCollabRequest, fetchIncomingRequests, fetchSenderNames, rejectCollabRequest } from '../lib/collab'
+import { acceptCollabRequest, fetchAllIncomingRequests, fetchSenderNames, rejectCollabRequest } from '../lib/collab'
 import { colors, radius, spacing } from '../theme'
 import { formatDateLabel } from '../utils/date'
 
@@ -29,15 +29,22 @@ export default function InboxScreen() {
     try {
       setRequests(getIncomingCollabRequests(user.id, 'pending'))
       refreshPendingCount()
-      const remote = await fetchIncomingRequests(user.id)
+      // Fetch ALL statuses (not just pending) so the local mirror converges to
+      // server truth: anything resolved remotely (accepted on another device,
+      // rejected while this one was offline) stops showing as pending instead
+      // of being re-upserted as pending forever.
+      const remote = await fetchAllIncomingRequests(user.id)
       const names = await fetchSenderNames(remote.map((r) => r.from_uid)).catch(() => ({}))
       setSenderNames((prev) => ({ ...prev, ...names }))
       for (const r of remote) {
-        upsertCollabRequest({ id: r.id, from_uid: r.from_uid, to_uid: r.to_uid, to_email: r.to_email, task_id: r.task_id, task_title: r.task_title ?? '', task_date: r.task_date, status: 'pending', created_at: r.created_at })
+        upsertCollabRequest({ id: r.id, from_uid: r.from_uid, to_uid: r.to_uid, to_email: r.to_email, task_id: r.task_id, task_title: r.task_title ?? '', task_date: r.task_date, status: r.status as CollabRequestRow['status'], created_at: r.created_at })
       }
       setRequests(getIncomingCollabRequests(user.id, 'pending'))
       refreshPendingCount()
-    } catch { setError('Could not load requests. Showing saved items.') }
+    } catch (err) {
+      console.warn('[Inbox] load failed:', err)
+      setError('Could not load requests. Showing saved items.')
+    }
     finally { setLoading(false); setRefreshing(false) }
   }, [user, refreshPendingCount])
 
@@ -53,7 +60,14 @@ export default function InboxScreen() {
       updateCollabRequestStatus(id, kind)
       setRequests((prev) => prev.filter((r) => r.id !== id))
       refreshPendingCount()
-    } catch { setError(kind === 'accepted' ? 'Accept failed. Try again.' : 'Reject failed. Try again.') }
+    } catch (err) {
+      // Surface the real reason (server error or "update not applied") so a
+      // failing accept/reject is diagnosable instead of a generic dead button.
+      console.warn(`[Inbox] ${kind} failed for ${id}:`, err)
+      const label = kind === 'accepted' ? 'Accept' : 'Reject'
+      const msg = err instanceof Error ? err.message : String(err)
+      setError(`${label} failed — ${msg.slice(0, 140)}`)
+    }
     finally { setActingId(null) }
   }, [actingId, refreshPendingCount])
 

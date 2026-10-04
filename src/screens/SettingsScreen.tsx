@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
@@ -6,13 +6,18 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   View,
 } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
+import { createAudioPlayer, type AudioPlayer } from 'expo-audio'
 import Header from '../components/Header'
 import { useAuthStore } from '../store/authStore'
-import { clearAllDefaults, resetAllTasks } from '../db/repository'
+import { clearAllDefaults, resetAllTasks, rescheduleAllTaskNotifications } from '../db/repository'
+import { setupNotificationChannels } from '../services/notificationService'
+import { useNotificationSettings } from '../store/notificationSettings'
+import { SOUND_OPTIONS, previewAsset, type SoundId } from '../services/sounds'
 import { useTasks } from '../store/TasksContext'
 import { colors, radius, spacing } from '../theme'
 
@@ -31,6 +36,81 @@ export default function SettingsScreen() {
   const { refresh } = useTasks()
   const [loggingOut, setLoggingOut] = useState(false)
   const [avatarFailed, setAvatarFailed] = useState(false)
+
+  // Notification/alarm preferences (persisted device-locally).
+  const alarmsEnabled = useNotificationSettings((s) => s.alarmsEnabled)
+  const notificationsEnabled = useNotificationSettings((s) => s.notificationsEnabled)
+  const alarmSound = useNotificationSettings((s) => s.alarmSound)
+  const notificationSound = useNotificationSettings((s) => s.notificationSound)
+  const setAlarmsEnabled = useNotificationSettings((s) => s.setAlarmsEnabled)
+  const setNotificationsEnabled = useNotificationSettings((s) => s.setNotificationsEnabled)
+  const setAlarmSound = useNotificationSettings((s) => s.setAlarmSound)
+  const setNotificationSound = useNotificationSettings((s) => s.setNotificationSound)
+
+  const previewRef = useRef<AudioPlayer | null>(null)
+
+  // Stop any sound preview when leaving the screen.
+  useEffect(() => {
+    return () => {
+      previewRef.current?.pause()
+      previewRef.current?.remove()
+      previewRef.current = null
+    }
+  }, [])
+
+  const stopPreview = () => {
+    previewRef.current?.pause()
+    previewRef.current?.remove()
+    previewRef.current = null
+  }
+
+  // Play the chosen tone so the user can hear it before deciding.
+  const playPreview = (id: SoundId) => {
+    stopPreview()
+    const asset = previewAsset(id) // 'default' has no file — nothing to preview
+    if (asset == null) return
+    const player = createAudioPlayer(asset)
+    previewRef.current = player
+    player.play()
+  }
+
+  // Persisted settings only take effect once the matching Android channels
+  // exist and every timed task has been cancelled + re-scheduled under the
+  // new rules (scheduleTaskNotification applies the settings itself).
+  const applySettings = () => {
+    void (async () => {
+      try {
+        await setupNotificationChannels()
+      } catch (err) {
+        console.warn('Settings: failed to set up notification channels', err)
+      }
+      rescheduleAllTaskNotifications()
+    })()
+  }
+
+  const toggleAlarms = (value: boolean) => {
+    setAlarmsEnabled(value)
+    applySettings()
+  }
+
+  const toggleNotifications = (value: boolean) => {
+    setNotificationsEnabled(value)
+    applySettings()
+  }
+
+  const chooseAlarmSound = (id: SoundId) => {
+    playPreview(id)
+    if (id === alarmSound) return
+    setAlarmSound(id)
+    applySettings()
+  }
+
+  const chooseNotificationSound = (id: SoundId) => {
+    playPreview(id)
+    if (id === notificationSound) return
+    setNotificationSound(id)
+    applySettings()
+  }
 
   const metaName = (user?.user_metadata?.name as string | undefined) ?? null
   const name = profile?.name ?? metaName
@@ -173,6 +253,95 @@ export default function SettingsScreen() {
         </Pressable>
 
         <View style={styles.section}>
+          <Text style={styles.eyebrow}>NOTIFICATIONS &amp; ALARMS</Text>
+          <Text style={styles.h2}>Alerts</Text>
+        </View>
+
+        <View style={styles.group}>
+          <View style={styles.row}>
+            <Ionicons name="alarm-outline" size={20} color={colors.brand} />
+            <View style={styles.rowBody}>
+              <Text style={styles.rowTitle}>Task alarms</Text>
+              <Text style={styles.rowSub}>
+                Ring at the exact task time. When off, tasks fall back to a quiet notification.
+              </Text>
+            </View>
+            <Switch
+              value={alarmsEnabled}
+              onValueChange={toggleAlarms}
+              trackColor={{ false: colors.line, true: colors.brand }}
+              accessibilityLabel="Enable task alarms"
+            />
+          </View>
+
+          <View style={styles.divider} />
+
+          <View style={styles.row}>
+            <Ionicons name="notifications-outline" size={20} color={colors.brand} />
+            <View style={styles.rowBody}>
+              <Text style={styles.rowTitle}>Notifications</Text>
+              <Text style={styles.rowSub}>
+                Show a notification banner for tasks. With both off, tasks stay completely silent.
+              </Text>
+            </View>
+            <Switch
+              value={notificationsEnabled}
+              onValueChange={toggleNotifications}
+              trackColor={{ false: colors.line, true: colors.brand }}
+              accessibilityLabel="Enable notifications"
+            />
+          </View>
+        </View>
+
+        <Text style={styles.groupLabel}>Alarm sound</Text>
+        <View style={styles.group}>
+          {SOUND_OPTIONS.map((option, index) => (
+            <Pressable
+              key={option.id}
+              style={({ pressed }) => [
+                styles.soundRow,
+                index > 0 && styles.soundRowBorder,
+                pressed && styles.pressed,
+              ]}
+              onPress={() => chooseAlarmSound(option.id)}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: alarmSound === option.id }}
+            >
+              <Text style={styles.soundRowText}>{option.label}</Text>
+              {alarmSound === option.id ? (
+                <Ionicons name="checkmark-circle" size={20} color={colors.brand} />
+              ) : null}
+            </Pressable>
+          ))}
+        </View>
+
+        <Text style={styles.groupLabel}>Notification sound</Text>
+        <View style={styles.group}>
+          {SOUND_OPTIONS.map((option, index) => (
+            <Pressable
+              key={option.id}
+              style={({ pressed }) => [
+                styles.soundRow,
+                index > 0 && styles.soundRowBorder,
+                pressed && styles.pressed,
+              ]}
+              onPress={() => chooseNotificationSound(option.id)}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: notificationSound === option.id }}
+            >
+              <Text style={styles.soundRowText}>{option.label}</Text>
+              {notificationSound === option.id ? (
+                <Ionicons name="checkmark-circle" size={20} color={colors.brand} />
+              ) : null}
+            </Pressable>
+          ))}
+        </View>
+
+        <Text style={styles.hint}>
+          Tap a sound to preview it. Changes apply to your tasks right away.
+        </Text>
+
+        <View style={styles.section}>
           <Text style={styles.eyebrow}>DANGER ZONE</Text>
         </View>
 
@@ -253,6 +422,33 @@ const styles = StyleSheet.create({
   },
   pressed: { opacity: 0.6 },
   logoutText: { fontSize: 14, fontWeight: '700', color: colors.danger },
+  group: {
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.line,
+    overflow: 'hidden',
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    padding: spacing.lg,
+  },
+  rowBody: { flex: 1, minWidth: 0, gap: 2 },
+  rowTitle: { fontSize: 15, fontWeight: '700', color: colors.ink },
+  rowSub: { fontSize: 12, color: colors.inkSoft, lineHeight: 16 },
+  divider: { height: 1, backgroundColor: colors.line },
+  groupLabel: { fontSize: 13, fontWeight: '700', color: colors.ink },
+  soundRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 14,
+    paddingHorizontal: spacing.lg,
+  },
+  soundRowBorder: { borderTopWidth: 1, borderTopColor: colors.line },
+  soundRowText: { fontSize: 15, fontWeight: '600', color: colors.ink },
   dangerBtn: {
     flexDirection: 'row',
     alignItems: 'center',

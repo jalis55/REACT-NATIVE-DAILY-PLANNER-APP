@@ -13,6 +13,8 @@ import * as Notifications from 'expo-notifications'
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio'
 import { colors, radius, spacing } from '../theme'
 import type { TaskNotificationContent } from '../services/notificationService'
+import { useNotificationSettings } from '../store/notificationSettings'
+import { alarmSoundAsset } from '../services/sounds'
 
 type Props = {
   taskData: TaskNotificationContent
@@ -34,12 +36,16 @@ export default function AlarmScreen({ taskData, onDismiss, onSnooze }: Props) {
     return () => backHandler.remove()
   }, [])
 
-  // Loop the alarm sound while this screen is mounted — a traditional alarm
-  // keeps ringing until the user acts. Mounted only for an active alarm, so
-  // the sound lives exactly as long as the alarm does.
+  // Loop the selected alarm sound while this screen is mounted — a
+  // traditional alarm keeps ringing until the user acts. Mounted only for an
+  // active alarm, so the sound lives exactly as long as the alarm does.
+  const alarmSound = useNotificationSettings((s) => s.alarmSound)
+  const soundAsset = alarmSoundAsset(alarmSound)
+
   useEffect(() => {
+    if (soundAsset == null) return // sound 'default' → the system plays it instead
     let cancelled = false
-    const player = createAudioPlayer(require('../../assets/alarm.wav'))
+    const player = createAudioPlayer(soundAsset)
     player.loop = true
     playerRef.current = player
 
@@ -60,7 +66,7 @@ export default function AlarmScreen({ taskData, onDismiss, onSnooze }: Props) {
       player.remove()
       playerRef.current = null
     }
-  }, [])
+  }, [soundAsset])
 
   // Pause the ring while the snooze menu is open (mirrors the vibration
   // behavior below) so the user can pick a snooze in peace.
@@ -138,8 +144,11 @@ export default function AlarmScreen({ taskData, onDismiss, onSnooze }: Props) {
   }, [])
 
   return (
-    <View style={styles.overlay} pointerEvents="box-none">
-      <View style={styles.alarmContainer} pointerEvents="box-only">
+    // Absolute-fill so this overlays the navigator as a true full-screen
+    // alarm. NO pointerEvents="box-only" here — box-only makes every child
+    // (all the buttons!) untargetable and was why taps did nothing.
+    <View style={styles.overlay}>
+      <View style={styles.alarmContainer}>
         {/* Header */}
         <View style={styles.header}>
           <Ionicons name="alarm-outline" size={48} color={colors.brand} />
@@ -258,7 +267,11 @@ function getCurrentTime(): string {
 
 const styles = StyleSheet.create({
   overlay: {
-    flex: 1,
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
     backgroundColor: 'rgba(0, 0, 0, 0.7)',
     justifyContent: 'center',
     alignItems: 'center',

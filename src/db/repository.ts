@@ -411,3 +411,45 @@ export function resetAllTasks(): void {
     DELETE FROM sync_queue WHERE task_id LIKE 'default:%';
   `)
 }
+
+/**
+ * Re-apply the user's notification/alarm settings to every timed task of mine
+ * (called from Settings after a toggle/sound change). Each task is cancelled
+ * and re-scheduled — scheduleTaskNotification applies the settings itself, so
+ * kinds that are now disabled simply end up cancelled.
+ */
+export function rescheduleAllTaskNotifications(): void {
+  const ownerId = getOwnerId()
+  const db = getDb()
+
+  const rows = db.getAllSync<TaskRow>(
+    `SELECT * FROM tasks
+     WHERE is_deleted = 0
+       AND owner_id = ?
+       AND task_time IS NOT NULL
+       AND TRIM(task_time) <> ''
+       AND task_date IS NOT NULL`,
+    [ownerId],
+  )
+
+  for (const row of rows) {
+    const reminderOffset = row.reminder_offset_minutes ?? 0
+    rescheduleTaskNotification(taskRowToTask(row), {
+      reminderOffsetMinutes: reminderOffset,
+      isAlarm: reminderOffset === 0,
+      sound: row.sound === 1,
+      vibration: row.vibration === 1,
+    })
+      .then((notificationId) => {
+        db.runSync('UPDATE tasks SET notification_id = ? WHERE id = ?', [
+          notificationId,
+          row.id,
+        ])
+      })
+      .catch((err) => {
+        console.warn('Failed to reschedule notification:', err)
+      })
+  }
+
+  console.log(`Notifications: Re-applied settings to ${rows.length} timed task(s)`)
+}

@@ -4,6 +4,8 @@ import * as BackgroundFetch from 'expo-background-fetch'
 import * as Device from 'expo-device'
 import { Platform } from 'react-native'
 import type { Task } from '../types'
+import { useNotificationSettings } from '../store/notificationSettings'
+import { SOUND_OPTIONS, soundFileName, type SoundId } from './sounds'
 
 // Notification categories
 export const NOTIFICATION_CATEGORY_ALARM = 'task_alarm'
@@ -16,19 +18,23 @@ const NOTIFICATION_TASK = 'expo-notification-task'
 // Default reminder offset: at task time (0 minutes before)
 export const DEFAULT_REMINDER_OFFSET = 0
 
-// Alarm sound — a traditional dual-tone alarm beep bundled with the app via
-// the expo-notifications config plugin `sounds` option (see app.json). The
-// plugin copies it to android/app/src/main/res/raw/alarm.wav and the iOS
-// bundle. Android resolves it by basename and silently falls back to the
-// default sound if the resource is missing, so this can never crash.
-const ALARM_SOUND = 'alarm.wav'
+// Android notification channels are IMMUTABLE once created (including their
+// sound), so each sound gets its OWN channel id. The channels for the current
+// selection are created in setupNotificationChannels() — and again from the
+// Settings screen whenever the selection changes — so scheduling always has a
+// live channel. Old channels are never deleted, so notifications already
+// scheduled against a previously selected sound keep firing.
+function alarmChannelId(sound: SoundId): string {
+  return `alarms_${sound}`
+}
 
-// Alarm channel id. Android notification channels are IMMUTABLE once created
-// (including their sound), so whenever the alarm sound/vibration changes we
-// ship it under a NEW channel id — otherwise existing installs keep ringing
-// with the old channel's settings. The old channel is left in place so
-// notifications already scheduled against it still fire.
-const ALARM_CHANNEL_ID = 'alarms_v2'
+function reminderChannelId(sound: SoundId): string {
+  return `reminders_${sound}`
+}
+
+function soundLabel(id: SoundId): string {
+  return SOUND_OPTIONS.find((option) => option.id === id)?.label ?? id
+}
 
 // ~30 s of pulsing vibration roughly matching the 30 s alarm sound. Android
 // plays the channel's vibration pattern exactly once per notification, so it
@@ -54,15 +60,17 @@ export interface TaskNotificationContent {
 Notifications.setNotificationHandler({
   handleNotification: async (notification) => {
     const data = notification.request.content.data as { isAlarm?: boolean } | undefined
-    // When an alarm arrives in the foreground, the full-screen AlarmScreen
-    // mounts immediately and loops the alarm sound itself until dismissed —
-    // don't ALSO let the system play its one-shot sound on top of it.
-    // (Background/killed apps bypass this handler: the system plays the
-    // channel's 30 s alarm sound there.)
     const isAlarm = data?.isAlarm === true
+    // When an alarm arrives in the foreground, the full-screen AlarmScreen
+    // mounts immediately and loops the selected alarm sound itself until
+    // dismissed — don't ALSO let the system play on top of it. Exception:
+    // sound 'default' has no bundled file to loop, so the system plays it.
+    // (Background/killed apps bypass this handler entirely.)
+    const alarmUsesSystemSound =
+      isAlarm && useNotificationSettings.getState().alarmSound === 'default'
     return {
       shouldShowAlert: true,
-      shouldPlaySound: !isAlarm,
+      shouldPlaySound: !isAlarm || alarmUsesSystemSound,
       shouldSetBadge: true,
       shouldShowBanner: true,
       shouldShowList: true,
@@ -99,13 +107,13 @@ export async function requestNotificationPermissions(): Promise<{
       allowAlert: true,
       allowBadge: true,
       allowSound: true,
-      channelId: ALARM_CHANNEL_ID,
+      channelId: alarmChannelId(useNotificationSettings.getState().alarmSound),
       channelName: 'Task Alarms',
       channelDescription: 'Alarms for scheduled tasks',
       importance: Notifications.AndroidImportance.MAX,
       enableVibrate: true,
       vibrationPattern: ALARM_VIBRATION_PATTERN,
-      sound: ALARM_SOUND,
+      sound: soundFileName(useNotificationSettings.getState().alarmSound, 'alarm'),
     },
   })
 
@@ -120,40 +128,49 @@ export async function getNotificationPermissionStatus(): Promise<Notifications.P
   return status
 }
 
-/**
- * Create notification channel for Android (call on app start)
- */
-export async function setupNotificationChannels(): Promise<void> {
-  if (Platform.OS !== 'android') return
-
-  // High-importance alarm channel: MAX importance gives a heads-up banner on
-  // the lock screen that plays the full alarm sound; the pattern covers ~30s.
-  await Notifications.setNotificationChannelAsync(ALARM_CHANNEL_ID, {
+async function ensureAlarmChannel(sound: SoundId): Promise<void> {
+  // High-importance channel: MAX importance gives a heads-up banner on the
+  // lock screen that plays the full alarm sound; the pattern covers ~30s.
+  await Notifications.setNotificationChannelAsync(alarmChannelId(sound), {
     name: 'Task Alarms',
-    description: 'Alarms for scheduled tasks (rings until you open the app)',
+    description: `Alarms for scheduled tasks (sound: ${soundLabel(sound)})`,
     importance: Notifications.AndroidImportance.MAX,
     vibrationPattern: ALARM_VIBRATION_PATTERN,
-    sound: ALARM_SOUND,
+    sound: soundFileName(sound, 'alarm'),
     enableLights: true,
     lightColor: '#FF6B35',
     lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
     bypassDnd: true,
     showBadge: true,
   })
+}
 
-  // Lower importance reminder channel
-  await Notifications.setNotificationChannelAsync('reminders', {
+async function ensureReminderChannel(sound: SoundId): Promise<void> {
+  // Lower importance channel for plain notifications.
+  await Notifications.setNotificationChannelAsync(reminderChannelId(sound), {
     name: 'Task Reminders',
-    description: 'Gentle reminders before tasks',
+    description: `Notifications for tasks (sound: ${soundLabel(sound)})`,
     importance: Notifications.AndroidImportance.HIGH,
     vibrationPattern: [0, 250, 250, 250],
-    sound: 'default',
+    sound: soundFileName(sound, 'notification'),
     enableLights: true,
     lightColor: '#1A73E8',
     lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
     bypassDnd: false,
     showBadge: true,
   })
+}
+
+/**
+ * Create the Android notification channels for the sounds the user currently
+ * has selected (call on app start and again from Settings after a change —
+ * channels must exist before anything can be scheduled against them).
+ */
+export async function setupNotificationChannels(): Promise<void> {
+  if (Platform.OS !== 'android') return
+  const { alarmSound, notificationSound } = useNotificationSettings.getState()
+  await ensureAlarmChannel(alarmSound)
+  await ensureReminderChannel(notificationSound)
 }
 
 /**
@@ -185,6 +202,24 @@ export async function scheduleTaskNotification(
     return null
   }
 
+  // Completed tasks must never alert (also cancels via reschedule below).
+  if (task.isCompleted) return null
+
+  // --- User settings (Settings screen → notificationSettings store) -------
+  const settings = useNotificationSettings.getState()
+  // Alarm requests downgrade to a quiet plain notification when alarms are
+  // off but notifications are on; with both off the task stays silent.
+  let effectiveAlarm = isAlarm
+  if (effectiveAlarm) {
+    if (!settings.alarmsEnabled) {
+      if (!settings.notificationsEnabled) return null
+      effectiveAlarm = false
+    }
+  } else if (!settings.notificationsEnabled) {
+    return null
+  }
+  const soundId = effectiveAlarm ? settings.alarmSound : settings.notificationSound
+
   // Parse task date and time
   const [year, month, day] = task.date.split('-').map(Number)
   const [hours, minutes] = task.time.split(':').map(Number)
@@ -208,11 +243,19 @@ export async function scheduleTaskNotification(
     return null
   }
 
-  const channelId = isAlarm ? ALARM_CHANNEL_ID : 'reminders'
-  const category = isAlarm ? NOTIFICATION_CATEGORY_ALARM : NOTIFICATION_CATEGORY_REMINDER
+  const channelId = effectiveAlarm ? alarmChannelId(soundId) : reminderChannelId(soundId)
+  // Guarantee the target channel exists (settings may have changed since the
+  // last startup, or the store may have rehydrated after channel setup).
+  if (Platform.OS === 'android') {
+    await (effectiveAlarm ? ensureAlarmChannel(soundId) : ensureReminderChannel(soundId))
+  }
+  const category = effectiveAlarm ? NOTIFICATION_CATEGORY_ALARM : NOTIFICATION_CATEGORY_REMINDER
 
-  const title = isAlarm ? '⏰ Task Alarm' : '📋 Task Reminder'
-  const body = `${task.title}${isAlarm ? ' - Time to start!' : ` in ${reminderOffsetMinutes} minutes`}`
+  const title = effectiveAlarm ? '⏰ Task Alarm' : '📋 Task Reminder'
+  const body =
+    reminderOffsetMinutes > 0
+      ? `${task.title} in ${reminderOffsetMinutes} minutes`
+      : `${task.title} - Time to start!`
 
   const notificationId = await Notifications.scheduleNotificationAsync({
     content: {
@@ -223,17 +266,17 @@ export async function scheduleTaskNotification(
         taskTitle: task.title,
         taskDate: task.date,
         taskTime: task.time,
-        isAlarm,
+        isAlarm: effectiveAlarm,
         reminderOffsetMinutes,
         type: 'task_alarm',
       },
       categoryIdentifier: category,
-      sound: sound ? (isAlarm ? ALARM_SOUND : 'default') : false,
+      sound: sound ? soundFileName(soundId, effectiveAlarm ? 'alarm' : 'notification') : false,
       badge: 1,
-      vibrate: vibration && isAlarm ? ALARM_VIBRATION_PATTERN : undefined,
+      vibrate: vibration && effectiveAlarm ? ALARM_VIBRATION_PATTERN : undefined,
       // NOTE: expo-notifications does NOT expose Android's full-screen intent
       // (nor ongoing/autoCancel), so a backgrounded/killed app gets a MAX
-      // importance heads-up on the lock screen that plays the full 30 s alarm
+      // importance heads-up on the lock screen that plays the full alarm
       // sound + vibration; tapping it opens the looping AlarmScreen.
       ...(Platform.OS === 'android' ? { channelId } : {}),
     },
@@ -245,7 +288,7 @@ export async function scheduleTaskNotification(
   })
 
   console.log(
-    `NotificationService: Scheduled ${isAlarm ? 'alarm' : 'reminder'} for "${task.title}" at ${triggerDate.toISOString()} (id: ${notificationId})`,
+    `NotificationService: Scheduled ${effectiveAlarm ? 'alarm' : 'notification'} for "${task.title}" at ${triggerDate.toISOString()} (id: ${notificationId})`,
   )
 
   return notificationId
