@@ -1,5 +1,10 @@
+import { getAllQueuedOps } from '../db/syncQueue'
 import { supabase } from '../lib/supabase'
-import type { RealtimeChannel, RealtimePostgresChangesPayload } from '@supabase/supabase-js'
+import {
+  REALTIME_SUBSCRIBE_STATES,
+  type RealtimeChannel,
+  type RealtimePostgresChangesPayload,
+} from '@supabase/supabase-js'
 import {
   upsertTask,
   getRawTaskById,
@@ -8,13 +13,40 @@ import {
   upsertCollabRequest,
   removeCollabRequest,
   removeTaskCascade,
+  upsertFriendship,
+  removeFriendship,
+  getFriendshipById,
+  updateFriendshipProfile,
 } from '../db/database'
 import type { TaskRow, CollabRequestRow } from '../db/types'
 import { useTaskRefreshStore } from '../store/taskRefreshStore'
 import { useCollabStore } from '../store/collabStore'
+import { useFriendsStore } from '../store/friendsStore'
+import { useAuthStore } from '../store/authStore'
+import { useSyncStore, type RealtimeStatus } from '../store/syncStore'
 
 let channel: RealtimeChannel | null = null
 let inboxChannel: RealtimeChannel | null = null
+let currentStatus: RealtimeStatus = 'offline'
+
+/** Health of the live-update subscription — surfaced in Settings → Live sync. */
+export function isLive(): boolean {
+  return currentStatus === 'live'
+}
+
+function reportStatus(status: RealtimeStatus): void {
+  currentStatus = status
+  useSyncStore.getState().setRealtime(status)
+}
+
+/**
+ * Stamp every payload the app actually receives. Settings shows this, so the
+ * two-phone test can distinguish "socket connected but events never arrive"
+ * (server-side authorization dropping them) from "events arrive, UI stale".
+ */
+function noteEvent(): void {
+  useSyncStore.getState().setLastEventAt(Date.now())
+}
 
 type TaskPayload = {
   id: string
@@ -35,8 +67,20 @@ type CollabPayload = {
 
 type RequestPayload = CollabRequestRow
 
+type FriendshipPayload = {
+  id: string
+  from_uid: string
+  to_uid: string
+  status: string
+  created_at: string
+}
+
 export function subscribe(userId: string): RealtimeChannel | null {
   unsubscribe()
+
+  // Report connection health so the UI can distinguish "live" from "silent" —
+  // without this a dead socket is indistinguishable from a working one.
+  reportStatus('connecting')
 
   // Phase 3 (Step 3.3): single 'collab' channel for all collaboration events.
   // No client-side filter on tasks — shared tasks belong to another owner, so
@@ -60,10 +104,17 @@ export function subscribe(userId: string): RealtimeChannel | null {
       'postgres_changes' as const,
       { event: '*' as const, schema: 'public', table: 'collab_requests' },
       (payload: RealtimePostgresChangesPayload<RequestPayload>) =>
-        applyRemoteRequest(payload),
+        applyRemoteRequest(payload, userId),
+    )
+    .on(
+      'postgres_changes' as const,
+      { event: '*' as const, schema: 'public', table: 'friendships' },
+      (payload: RealtimePostgresChangesPayload<FriendshipPayload>) =>
+        applyRemoteFriendship(payload, userId),
     )
     .subscribe((status) => {
       console.log('[RealtimeService] Subscription status:', status)
+      reportStatus(status === REALTIME_SUBSCRIBE_STATES.SUBSCRIBED ? 'live' : 'offline')
     })
 
   // Step 3.5: spec-literal subscription filtered on to_uid=me. Idempotent
@@ -80,7 +131,7 @@ export function subscribe(userId: string): RealtimeChannel | null {
         table: 'collab_requests',
         filter: `to_uid=eq.${userId}`,
       },
-      (payload: RealtimePostgresChangesPayload<RequestPayload>) => applyRemoteRequest(payload),
+      (payload: RealtimePostgresChangesPayload<RequestPayload>) => applyRemoteRequest(payload, userId),
     )
     .subscribe((status) => {
       console.log('[RealtimeService] Inbox subscription status:', status)
@@ -98,12 +149,25 @@ export function unsubscribe(): void {
     supabase.removeChannel(inboxChannel)
     inboxChannel = null
   }
+  reportStatus('offline')
+}
+
+/**
+ * True when the app is still signed in as `userId` (or as anyone, when the
+ * caller has no user context). Events that were already in flight during a
+ * sign-out must not repopulate the freshly-wiped local database.
+ */
+function signedInAs(userId?: string): boolean {
+  const user = useAuthStore.getState().user
+  return !!user && (userId === undefined || user.id === userId)
 }
 
 function applyRemoteTask(
   payload: RealtimePostgresChangesPayload<TaskPayload>,
   meId: string,
 ): void {
+  if (!signedInAs(meId)) return
+  noteEvent()
   if (payload.eventType === 'DELETE') {
     const old = payload.old
     if (!old || !old.id) return
@@ -126,8 +190,9 @@ function applyRemoteTask(
   const updatedAt = remoteRow.updated_at
   if (!updatedAt) return
 
+  if (getAllQueuedOps().some((op) => op.taskId === remoteRow.id)) return
   const existing = getRawTaskById(remoteRow.id)
-  if (existing && existing.updated_at >= updatedAt) {
+  if (existing && Date.parse(existing.updated_at) >= Date.parse(updatedAt)) {
     return
   }
 
@@ -162,6 +227,8 @@ async function applyRemoteCollab(
   payload: RealtimePostgresChangesPayload<CollabPayload>,
   meId: string,
 ): Promise<void> {
+  if (!signedInAs(meId)) return
+  noteEvent()
   if (payload.eventType === 'DELETE') {
     const old = payload.old
     if (!old || !old.task_id || !old.user_id) return
@@ -207,6 +274,9 @@ async function fetchSharedTaskOnce(taskId: string, meId: string): Promise<void> 
     ownerName = profile.data?.name ?? null
   }
 
+  // Signed out while the fetches were in flight — don't repopulate the DB.
+  if (!signedInAs(meId)) return
+
   upsertTask({
     id: data.id as string,
     owner_id: ownerId,
@@ -221,7 +291,9 @@ async function fetchSharedTaskOnce(taskId: string, meId: string): Promise<void> 
   })
 }
 
-function applyRemoteRequest(payload: RealtimePostgresChangesPayload<RequestPayload>): void {
+function applyRemoteRequest(payload: RealtimePostgresChangesPayload<RequestPayload>, userId: string): void {
+  if (!signedInAs(userId)) return
+  noteEvent()
   if (payload.eventType === 'DELETE') {
     const old = payload.old
     if (!old || !old.id) return
@@ -254,6 +326,73 @@ function applyRemoteRequest(payload: RealtimePostgresChangesPayload<RequestPaylo
     useCollabStore.getState().refreshPendingCount()
   } catch (err) {
     console.warn('RealtimeService: failed to upsert collab request:', err)
+  }
+}
+
+function applyRemoteFriendship(
+  payload: RealtimePostgresChangesPayload<FriendshipPayload>,
+  meId: string,
+): void {
+  if (!signedInAs(meId)) return
+  noteEvent()
+
+  if (payload.eventType === 'DELETE') {
+    const old = payload.old
+    if (!old || !old.id) return
+    try {
+      removeFriendship(old.id)
+      useFriendsStore.getState().refresh()
+    } catch (err) {
+      console.warn('RealtimeService: failed to remove friendship:', err)
+    }
+    return
+  }
+
+  const row = payload.new
+  if (!row || !row.id) return
+
+  try {
+    const friendUid = row.from_uid === meId ? row.to_uid : row.from_uid
+    upsertFriendship({
+      id: row.id,
+      from_uid: row.from_uid,
+      to_uid: row.to_uid,
+      status: row.status === 'accepted' ? 'accepted' : 'pending',
+      created_at: row.created_at ?? new Date().toISOString(),
+      friend_uid: friendUid,
+      friend_name: null, // payload carries no profile fields — COALESCE keeps known names
+      friend_email: null,
+    })
+    useFriendsStore.getState().refresh()
+
+    // A brand-new row has no cached name yet ("Someone wants to be friends"
+    // would look broken while the screen sits open) — fetch it once.
+    const local = getFriendshipById(row.id)
+    if (local && local.friend_name == null) {
+      void fillFriendProfile(row.id, friendUid)
+    }
+  } catch (err) {
+    console.warn('RealtimeService: failed to upsert friendship:', err)
+  }
+}
+
+/** Backfill the denormalized name/email after a realtime INSERT. */
+async function fillFriendProfile(friendshipId: string, friendUid: string): Promise<void> {
+  try {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('name, email')
+      .eq('id', friendUid)
+      .maybeSingle()
+    if (error) throw error
+    updateFriendshipProfile(
+      friendshipId,
+      (data?.name as string | null) ?? null,
+      (data?.email as string | null) ?? null,
+    )
+    useFriendsStore.getState().refresh()
+  } catch (err) {
+    console.warn('RealtimeService: failed to fetch friend profile:', err)
   }
 }
 

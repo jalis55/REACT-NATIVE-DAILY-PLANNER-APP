@@ -3,6 +3,7 @@ import * as TaskManager from 'expo-task-manager'
 import * as BackgroundFetch from 'expo-background-fetch'
 import * as Device from 'expo-device'
 import { Platform } from 'react-native'
+import notifee, { AlarmType, EventType, TriggerType } from '@notifee/react-native'
 import type { Task } from '../types'
 import { useNotificationSettings } from '../store/notificationSettings'
 import { SOUND_OPTIONS, soundFileName, type SoundId } from './sounds'
@@ -91,6 +92,19 @@ export async function requestNotificationPermissions(): Promise<{
     return { granted: false, canAskAgain: false, status: 'undetermined' as Notifications.PermissionStatus }
   }
 
+  // Android 13+: the OS permission prompt can only appear once at least one
+  // notification channel exists (documented in the expo-notifications SDK 57
+  // reference). Requesting BEFORE the channels existed silently returned
+  // 'denied' with no dialog — which is exactly how every notification and
+  // alarm ended up blocked while the screen was locked. Channels first, always.
+  if (Platform.OS === 'android') {
+    try {
+      await setupNotificationChannels()
+    } catch (err) {
+      console.warn('Notifications: channel setup before permission request failed:', err)
+    }
+  }
+
   const { status: existingStatus } = await Notifications.getPermissionsAsync()
   if (existingStatus === 'granted') {
     return { granted: true, canAskAgain: false, status: 'granted' as Notifications.PermissionStatus }
@@ -126,6 +140,19 @@ export async function requestNotificationPermissions(): Promise<{
 export async function getNotificationPermissionStatus(): Promise<Notifications.PermissionStatus> {
   const { status } = await Notifications.getPermissionsAsync()
   return status
+}
+
+/**
+ * Full permission state for the Settings screen: whether notifications are
+ * allowed, and whether the system will still show the permission dialog
+ * (false → the user must be sent to the system settings page instead).
+ */
+export async function getNotificationPermissionState(): Promise<{
+  granted: boolean
+  canAskAgain: boolean
+}> {
+  const { status, canAskAgain } = await Notifications.getPermissionsAsync()
+  return { granted: status === 'granted', canAskAgain }
 }
 
 async function ensureAlarmChannel(sound: SoundId): Promise<void> {
@@ -171,6 +198,144 @@ export async function setupNotificationChannels(): Promise<void> {
   const { alarmSound, notificationSound } = useNotificationSettings.getState()
   await ensureAlarmChannel(alarmSound)
   await ensureReminderChannel(notificationSound)
+}
+
+// ---------------------------------------------------------------------------
+// Android alarms — notifee (alarm-clock scheduling)
+//
+// expo-notifications (SDK 57) has no alarm-clock API, so Android alarms go
+// through notifee:
+//   * AlarmType.SET_ALARM_CLOCK — the exact, Doze-exempt alarm-clock API
+//     (fires while locked; needs no exact-alarm permission grant).
+//   * NO fullScreenAction on purpose: a full-screen intent makes Android
+//     launch the app over the lock screen, so the app was already on screen
+//     the next time the phone was unlocked. Alarms now ring as high-importance
+//     notifications; the app opens only when the user taps one.
+// Reminders on Android and everything on iOS keep using expo-notifications.
+// ---------------------------------------------------------------------------
+
+const NOTIFEE_ALARM_ID_PREFIX = 'alarm_'
+
+/** onBackgroundEvent has no unsubscribe — install it only once per JS context. */
+let notifeeBackgroundListenerInstalled = false
+let activeNotifeeHandler: ((notification: { id?: string; data?: Record<string, string | number | object> } | undefined) => boolean) | null = null
+
+/**
+ * notifee's validator rejects booleans in `data` (string/number/object only),
+ * so the alarm marker is sent as `1` and normalized back on the read side.
+ */
+function alarmNotificationData(
+  task: Task,
+  reminderOffsetMinutes: number,
+): Record<string, string | number | object> {
+  return {
+    taskId: task.id,
+    taskTitle: task.title,
+    taskDate: task.date,
+    taskTime: task.time,
+    isAlarm: 1,
+    reminderOffsetMinutes,
+    type: 'task_alarm',
+  }
+}
+
+/** Normalize a notification `data` payload into alarm content, or null. */
+function toAlarmContent(data: unknown): TaskNotificationContent | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  const isAlarm =
+    d.isAlarm === true || d.isAlarm === 1 || d.isAlarm === '1' || d.isAlarm === 'true'
+  if (!isAlarm || d.type !== 'task_alarm') return null
+  if (
+    typeof d.taskId !== 'string' ||
+    typeof d.taskTitle !== 'string' ||
+    typeof d.taskDate !== 'string' ||
+    typeof d.taskTime !== 'string'
+  ) {
+    return null
+  }
+  return {
+    taskId: d.taskId,
+    taskTitle: d.taskTitle,
+    taskDate: d.taskDate,
+    taskTime: d.taskTime,
+    isAlarm: true,
+    reminderOffsetMinutes:
+      typeof d.reminderOffsetMinutes === 'number' ? d.reminderOffsetMinutes : undefined,
+    type: 'task_alarm',
+  }
+}
+
+function notificationTaskId(
+  notification: { data?: Record<string, string | number | object> } | undefined,
+): string | null {
+  const id = notification?.data?.taskId
+  return typeof id === 'string' ? id : null
+}
+
+/**
+ * Wire notifee's Android alarm events to the in-app AlarmScreen.
+ *
+ * While the app is backgrounded or killed the SYSTEM does the ringing: the
+ * alarm channel plays the full 30 s sound + vibration. The app only takes
+ * over with the looping AlarmScreen when it is already in the foreground, or
+ * when the user taps the notification. (No full-screen intent: the app must
+ * never launch itself over the lock screen.)
+ */
+export function setupNotifeeAlarmListeners(
+  onAlarm: (data: TaskNotificationContent) => void,
+): () => void {
+  if (Platform.OS !== 'android') return () => {}
+
+  /** Take over ringing duties. Returns true when the notification was an alarm. */
+  const takeOver = (
+    notification: { id?: string; data?: Record<string, string | number | object> } | undefined,
+  ): boolean => {
+    const content = toAlarmContent(notification?.data)
+    if (!content) return false
+    // Stop the system copy (its sound + heads-up) — AlarmScreen loops instead.
+    if (notification?.id) {
+      notifee.cancelDisplayedNotification(notification.id).catch(() => {})
+    }
+    onAlarm(content)
+    return true
+  }
+
+  activeNotifeeHandler = takeOver
+  const removeForegroundListener = notifee.onForegroundEvent(({ type, detail }) => {
+    if (type === EventType.DELIVERED || type === EventType.PRESS || type === EventType.ACTION_PRESS) {
+      takeOver(detail.notification)
+    }
+  })
+
+  if (!notifeeBackgroundListenerInstalled) {
+    notifeeBackgroundListenerInstalled = true
+    void notifee.onBackgroundEvent(async ({ type, detail }) => {
+      // Only a press takes over — it launches the activity, so the AlarmScreen
+      // must be mounted by the time the app appears. A background DELIVERED is
+      // left entirely to the system (channel sound + vibration).
+      if (type === EventType.PRESS || type === EventType.ACTION_PRESS) {
+        activeNotifeeHandler?.(detail.notification)
+      }
+    })
+  }
+
+  // App opened by tapping the alarm notification (including a cold start).
+  // getInitialNotification only reports an actual user interaction — unlike a
+  // full-screen intent, it cannot fire just because the phone was unlocked.
+  void (async () => {
+    try {
+      const initial = await notifee.getInitialNotification()
+      takeOver(initial?.notification)
+    } catch (err) {
+      console.warn('Notifications: initial notifee notification check failed:', err)
+    }
+  })()
+
+  return () => {
+    removeForegroundListener()
+    if (activeNotifeeHandler === takeOver) activeNotifeeHandler = null
+  }
 }
 
 /**
@@ -238,7 +403,7 @@ export async function scheduleTaskNotification(
 
   // Check if trigger is in the past
   const now = new Date()
-  if (triggerDate <= now) {
+  if (!Number.isFinite(triggerDate.getTime()) || triggerDate <= now) {
     console.log('NotificationService: Trigger time is in the past, skipping')
     return null
   }
@@ -257,6 +422,39 @@ export async function scheduleTaskNotification(
       ? `${task.title} in ${reminderOffsetMinutes} minutes`
       : `${task.title} - Time to start!`
 
+  // Android alarms → notifee (alarm-clock scheduling, see the block comment
+  // above setupNotificationChannels). No full-screen intent — the app must not
+  // launch itself while the phone is locked.
+  if (Platform.OS === 'android' && effectiveAlarm) {
+    const alarmId = `${NOTIFEE_ALARM_ID_PREFIX}${task.id}`
+    // Idempotent: replace any previously scheduled notifee alarm for this task.
+    await notifee.cancelTriggerNotification(alarmId).catch(() => {})
+    const scheduledId = await notifee.createTriggerNotification(
+      {
+        id: alarmId,
+        title,
+        body,
+        data: alarmNotificationData(task, reminderOffsetMinutes),
+        android: {
+          channelId,
+          // Required for the tap event: tapping opens the app + AlarmScreen.
+          pressAction: { id: 'default' },
+        },
+      },
+      {
+        type: TriggerType.TIMESTAMP,
+        timestamp: triggerDate.getTime(),
+        // setAlarmClock(): exact and Doze-exempt — fires even when the phone
+        // is locked and idle, with no exact-alarm permission grant required.
+        alarmManager: { type: AlarmType.SET_ALARM_CLOCK },
+      },
+    )
+    console.log(
+      `NotificationService: Scheduled notifee alarm for "${task.title}" at ${triggerDate.toISOString()} (id: ${scheduledId})`,
+    )
+    return scheduledId
+  }
+
   const notificationId = await Notifications.scheduleNotificationAsync({
     content: {
       title,
@@ -274,10 +472,9 @@ export async function scheduleTaskNotification(
       sound: sound ? soundFileName(soundId, effectiveAlarm ? 'alarm' : 'notification') : false,
       badge: 1,
       vibrate: vibration && effectiveAlarm ? ALARM_VIBRATION_PATTERN : undefined,
-      // NOTE: expo-notifications does NOT expose Android's full-screen intent
-      // (nor ongoing/autoCancel), so a backgrounded/killed app gets a MAX
-      // importance heads-up on the lock screen that plays the full alarm
-      // sound + vibration; tapping it opens the looping AlarmScreen.
+      // Standard scheduled notification (Android reminders, and everything on
+      // iOS): a heads-up on the lock screen that plays the sound; the app
+      // opens only when the user taps it.
       ...(Platform.OS === 'android' ? { channelId } : {}),
     },
     trigger: {
@@ -298,7 +495,16 @@ export async function scheduleTaskNotification(
  * Cancel a scheduled notification by its ID
  */
 export async function cancelNotification(notificationId: string): Promise<void> {
-  await Notifications.cancelScheduledNotificationAsync(notificationId)
+  try {
+    await Notifications.cancelScheduledNotificationAsync(notificationId)
+  } catch (err) {
+    console.warn(`NotificationService: expo cancel failed for ${notificationId}:`, err)
+  }
+  if (Platform.OS === 'android') {
+    // The id may belong to a notifee-scheduled alarm (and/or still be ringing).
+    await notifee.cancelTriggerNotification(notificationId).catch(() => {})
+    await notifee.cancelDisplayedNotification(notificationId).catch(() => {})
+  }
   console.log(`NotificationService: Cancelled notification ${notificationId}`)
 }
 
@@ -320,6 +526,27 @@ export async function cancelTaskNotifications(taskId: string): Promise<void> {
       `NotificationService: Cancelled ${taskNotifications.length} notifications for task ${taskId}`,
     )
   }
+
+  // notifee-scheduled Android alarms, plus any alarm still on screen/ringing.
+  if (Platform.OS === 'android') {
+    try {
+      const triggers = await notifee.getTriggerNotifications()
+      for (const t of triggers) {
+        const id = t.notification.id
+        if (id && notificationTaskId(t.notification) === taskId) {
+          await notifee.cancelTriggerNotification(id)
+        }
+      }
+      const displayed = await notifee.getDisplayedNotifications()
+      for (const d of displayed) {
+        if (d.id && notificationTaskId(d.notification) === taskId) {
+          await notifee.cancelDisplayedNotification(d.id)
+        }
+      }
+    } catch (err) {
+      console.warn('NotificationService: notifee cancel failed:', err)
+    }
+  }
 }
 
 /**
@@ -327,6 +554,29 @@ export async function cancelTaskNotifications(taskId: string): Promise<void> {
  */
 export async function cancelAllNotifications(): Promise<void> {
   await Notifications.cancelAllScheduledNotificationsAsync()
+  if (Platform.OS === 'android') {
+    // notifee alarms are separate from expo's schedule — also cancel the ones
+    // already showing (e.g. a ringing alarm when the user logs out).
+    await notifee.cancelTriggerNotifications().catch((err: unknown) => {
+      console.warn('NotificationService: notifee trigger cancel failed:', err)
+    })
+    await notifee.cancelDisplayedNotifications().catch((err: unknown) => {
+      console.warn('NotificationService: notifee displayed cancel failed:', err)
+    })
+  }
+  await Notifications.setBadgeCountAsync(0).catch((err: unknown) => {
+    console.warn('NotificationService: badge reset failed:', err)
+  })
+  // Remove anything already in the tray, and forget a tapped notification
+  // response so it can't re-open an alarm after the account changes.
+  await Notifications.dismissAllNotificationsAsync().catch((err: unknown) => {
+    console.warn('NotificationService: dismiss all failed:', err)
+  })
+  try {
+    Notifications.clearLastNotificationResponse()
+  } catch (err) {
+    console.warn('NotificationService: clear last response failed:', err)
+  }
   console.log('NotificationService: Cancelled all notifications')
 }
 

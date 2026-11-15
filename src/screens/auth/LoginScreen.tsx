@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Ionicons } from '@expo/vector-icons'
 import { useAuthStore } from '../../store/authStore'
 import { colors, radius, spacing } from '../../theme'
 
@@ -8,6 +9,7 @@ export default function LoginScreen() {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const { error, clearError, signIn, signUp } = useAuthStore()
 
@@ -80,15 +82,32 @@ export default function LoginScreen() {
 
       <View style={styles.field}>
         <Text style={styles.label}>Password</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;"
-          value={password}
-          onChangeText={setPassword}
-          secureTextEntry
-          textContentType={isSignIn ? 'password' : 'newPassword'}
-          returnKeyType="done"
-        />
+        <View style={styles.passwordWrap}>
+          <TextInput
+            style={[styles.input, styles.passwordInput]}
+            placeholder="&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;"
+            value={password}
+            onChangeText={setPassword}
+            secureTextEntry={!showPassword}
+            autoCapitalize="none"
+            autoCorrect={false}
+            textContentType={isSignIn ? 'password' : 'newPassword'}
+            returnKeyType="done"
+          />
+          <Pressable
+            style={styles.eye}
+            onPress={() => setShowPassword((visible) => !visible)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+          >
+            <Ionicons
+              name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+              size={20}
+              color={colors.muted}
+            />
+          </Pressable>
+        </View>
       </View>
 
       <Pressable
@@ -146,6 +165,16 @@ const styles = StyleSheet.create({
     borderColor: colors.line,
     fontSize: 15,
     color: colors.ink,
+  },
+  passwordWrap: { position: 'relative', justifyContent: 'center' },
+  passwordInput: { paddingRight: 48 },
+  eye: {
+    position: 'absolute',
+    right: 12,
+    top: 0,
+    bottom: 0,
+    justifyContent: 'center',
+    paddingHorizontal: 4,
   },
   error: { fontSize: 13, fontWeight: 600, color: colors.danger },
   primary: {

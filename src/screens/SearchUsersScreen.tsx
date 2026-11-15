@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
@@ -18,8 +18,51 @@ import {
   type ProfileSearchResult,
 } from '../lib/collab'
 import { ensureTaskSynced } from '../services/syncService'
+import { getFriendships } from '../db/database'
+import { useFriendsStore } from '../store/friendsStore'
 
 type Flash = { kind: 'error' | 'info'; text: string } | null
+
+/** One tappable person — used by both the friends list and email results. */
+function ShareRow({
+  profile,
+  isSent,
+  sending,
+  onSend,
+}: {
+  profile: ProfileSearchResult
+  isSent: boolean
+  sending: boolean
+  onSend: (p: ProfileSearchResult) => void
+}) {
+  const initials = (profile.name ?? profile.email ?? '?').trim().slice(0, 2).toUpperCase()
+  return (
+    <View style={styles.row}>
+      <View style={styles.avatar}>
+        <Text style={styles.avatarText}>{initials}</Text>
+      </View>
+      <View style={styles.rowBody}>
+        <Text numberOfLines={1} style={styles.rowName}>
+          {profile.name || 'Unnamed user'}
+        </Text>
+        <Text numberOfLines={1} style={styles.rowEmail}>
+          {profile.email}
+        </Text>
+      </View>
+      <Pressable
+        style={[styles.sendBtn, isSent && styles.sendBtnDone]}
+        onPress={() => onSend(profile)}
+        disabled={isSent || sending}
+        accessibilityRole="button"
+        accessibilityLabel={`Send request to ${profile.name ?? profile.email ?? 'user'}`}
+      >
+        <Text style={[styles.sendText, isSent && styles.sendTextDone]}>
+          {isSent ? 'Sent ✓' : sending ? 'Sending…' : 'Send request'}
+        </Text>
+      </Pressable>
+    </View>
+  )
+}
 
 export default function SearchUsersScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<MainStackParamList>>()
@@ -36,6 +79,14 @@ export default function SearchUsersScreen() {
   const [flash, setFlash] = useState<Flash>(null)
   const [searching, setSearching] = useState(false)
   const [sendingId, setSendingId] = useState<string | null>(null)
+  // Friends quick-pick (Phase 2): local mirror, derived during render and
+  // re-read whenever sync/realtime bumps the key, so a just-accepted friend
+  // shows up without leaving the screen.
+  const friendsKey = useFriendsStore((s) => s.key)
+  const friends = useMemo(() => {
+    void friendsKey // cache-busting: re-derive after sync/realtime mutates the DB
+    return user ? getFriendships(user.id) : []
+  }, [user, friendsKey])
 
   // Load the local task + people to exclude (collaborators, pending requests).
   useEffect(() => {
@@ -148,6 +199,29 @@ export default function SearchUsersScreen() {
             : 'Task not found — it may have been deleted.'}
         </Text>
 
+        {(() => {
+          // Friends first — one tap, no email typing. Friends already on the
+          // task (or with a pending request) are in `excluded`, so skip them.
+          const friendRows = task ? friends.filter((f) => !excluded.has(f.friend_uid)) : []
+          if (friendRows.length === 0) return null
+          return (
+            <>
+              <Text style={styles.sectionLabel}>FRIENDS — TAP TO SHARE</Text>
+              <View style={styles.list}>
+                {friendRows.map((f) => (
+                  <ShareRow
+                    key={`friend-${f.id}`}
+                    profile={{ id: f.friend_uid, name: f.friend_name, email: f.friend_email }}
+                    isSent={sent.has(f.friend_uid)}
+                    sending={sendingId === f.friend_uid}
+                    onSend={onSend}
+                  />
+                ))}
+              </View>
+            </>
+          )
+        })()}
+
         <View style={styles.searchRow}>
           <TextInput
             style={styles.input}
@@ -182,36 +256,15 @@ export default function SearchUsersScreen() {
         )}
 
         <View style={styles.list}>
-          {results.map((profile) => {
-            const isSent = sent.has(profile.id)
-            const initials = (profile.name ?? profile.email ?? '?').trim().slice(0, 2).toUpperCase()
-            return (
-              <View key={profile.id} style={styles.row}>
-                <View style={styles.avatar}>
-                  <Text style={styles.avatarText}>{initials}</Text>
-                </View>
-                <View style={styles.rowBody}>
-                  <Text numberOfLines={1} style={styles.rowName}>
-                    {profile.name || 'Unnamed user'}
-                  </Text>
-                  <Text numberOfLines={1} style={styles.rowEmail}>
-                    {profile.email}
-                  </Text>
-                </View>
-                <Pressable
-                  style={[styles.sendBtn, isSent && styles.sendBtnDone]}
-                  onPress={() => onSend(profile)}
-                  disabled={isSent || sendingId !== null}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Send request to ${profile.name ?? profile.email ?? 'user'}`}
-                >
-                  <Text style={[styles.sendText, isSent && styles.sendTextDone]}>
-                    {isSent ? 'Sent ✓' : sendingId === profile.id ? 'Sending…' : 'Send request'}
-                  </Text>
-                </Pressable>
-              </View>
-            )
-          })}
+          {results.map((profile) => (
+            <ShareRow
+              key={profile.id}
+              profile={profile}
+              isSent={sent.has(profile.id)}
+              sending={sendingId === profile.id}
+              onSend={onSend}
+            />
+          ))}
         </View>
       </ScrollView>
     </View>
@@ -240,6 +293,12 @@ const styles = StyleSheet.create({
   headerTitle: { fontSize: 16, fontWeight: 800, color: colors.ink },
   content: { padding: spacing.lg, paddingBottom: 60, gap: spacing.md },
   context: { fontSize: 13, fontWeight: 600, color: colors.inkSoft },
+  sectionLabel: {
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 1.4,
+    color: colors.inkSoft,
+  },
   searchRow: { flexDirection: 'row', gap: spacing.sm },
   input: {
     flex: 1,

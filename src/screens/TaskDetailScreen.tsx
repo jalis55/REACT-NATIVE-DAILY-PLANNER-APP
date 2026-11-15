@@ -5,6 +5,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { Ionicons } from '@expo/vector-icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as repository from '../db/repository'
+import { useTaskRefreshStore } from '../store/taskRefreshStore'
 import { useAuthStore } from '../store/authStore'
 import { isReadOnly } from '../lib/isReadOnly'
 import type { Task } from '../types'
@@ -19,6 +20,7 @@ export default function TaskDetailScreen() {
   const insets = useSafeAreaInsets()
   const user = useAuthStore((s) => s.user)
   const [task, setTask] = useState<Task | null>(null)
+  const refreshKey = useTaskRefreshStore((s) => s.key)
   const [loaded, setLoaded] = useState(false)
 
   // Same gating as TaskCard: static ✅/⬜, no edit/delete/share controls,
@@ -28,13 +30,14 @@ export default function TaskDetailScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      void refreshKey // Re-read when sync updates the local task.
       // Offline-first: the task lives in the local DB.
       setTask(repository.getTask(taskId))
       setLoaded(true)
-    }, [taskId]),
+    }, [taskId, refreshKey]),
   )
 
-  const isOwner = !!task && !!user && task.owner_id === user.id && !readOnly
+  const isOwner = !!task && !!user && task.owner_id === user.id && !readOnly && !repository.isDefaultTaskId(task.id)
 
   const openShare = () => {
     if (!task) return

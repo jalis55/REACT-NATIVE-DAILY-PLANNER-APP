@@ -54,11 +54,12 @@ export function latestOpPerTask(ops: QueueEntry[]): QueueEntry[] {
   const result: QueueEntry[] = []
   for (const entries of grouped.values()) {
     const createOp = entries.find((e) => e.op === 'create')
-    const latest = entries.reduce((max, curr) => (curr.createdAt >= max.createdAt ? curr : max))
+    const latest = entries.reduce((max, curr) => (curr.id > max.id ? curr : max))
     if (createOp) {
-      result.push(createOp)
-      if (latest.op !== 'create') {
-        result.push(latest)
+      if (latest.op === 'delete') {
+        result.push(createOp, latest)
+      } else {
+        result.push({ ...latest, op: 'create', payload: { ...createOp.payload, ...latest.payload } })
       }
     } else {
       result.push(latest)

@@ -70,9 +70,13 @@ export const useAuthStore = create<AuthState & AuthActions>()((set, get) => ({
       const { error } = await supabase.auth.signOut()
       if (error) throw error
     } catch (e) {
-      set({ error: toFriendly(e) })
+      await supabase.auth.signOut({ scope: 'local' })
+      // Even if revoking the session server-side fails (offline, expired
+      // token), auth-js clears the persisted session locally — the user IS
+      // signed out. Don't leave a stale error to show on the login screen.
+      console.warn('Auth: server sign-out failed, clearing local session anyway:', e)
     } finally {
-      set({ session: null, user: null, profile: null })
+      set({ session: null, user: null, profile: null, error: null })
     }
   },
 
@@ -86,6 +90,7 @@ export const useAuthStore = create<AuthState & AuthActions>()((set, get) => ({
         .eq('id', target.id)
         .single()
 
+      if (get().user?.id !== target.id) return
       if (error) {
         const fallback: Profile = {
           id: target.id,
@@ -107,6 +112,7 @@ export const useAuthStore = create<AuthState & AuthActions>()((set, get) => ({
       }
       set({ profile: merged, error: null })
     } catch {
+      if (get().user?.id !== target.id) return
       const fallback: Profile = {
         id: target.id,
         name: (target.user_metadata?.name as string) ?? null,
@@ -129,7 +135,12 @@ supabase.auth.onAuthStateChange(async (_event, session) => {
   }
 })
 
-supabase.auth.getSession().then(({ data: { session } }) => {
+supabase.auth.getSession().then(({ data: { session }, error }) => {
+  if (error) console.warn('Auth: session restoration failed:', error)
+  if (useAuthStore.getState().session) {
+    useAuthStore.setState({ loading: false })
+    return
+  }
   const user = session?.user ?? null
   useAuthStore.setState({
     session,
@@ -139,6 +150,8 @@ supabase.auth.getSession().then(({ data: { session } }) => {
   if (user) {
     void useAuthStore.getState().fetchProfile()
   }
+}).catch((error: unknown) => {
+  useAuthStore.setState({ loading: false, error: toFriendly(error) })
 })
 
 function toFriendly(error: unknown): string {

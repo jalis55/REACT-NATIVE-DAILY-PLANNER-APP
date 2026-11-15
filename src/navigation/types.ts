@@ -11,6 +11,8 @@ export type MainStackParamList = {
   TaskDetail: { taskId: string }
   SearchUsers: { taskId: string }
   TaskManagement: undefined
+  Friends: undefined
+  Reports: undefined
 }
 
 export type AuthStackParamList = {

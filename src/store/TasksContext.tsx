@@ -49,8 +49,8 @@ export function TasksProvider({ children }: { children: ReactNode }) {
       }
       if (sortOption === 'Time') {
       return [...raw].sort((a, b) => {
-        const ta = a.time ?? '99:99'
-        const tb = b.time ?? '99:99'
+        const ta = a.time || '99:99'
+        const tb = b.time || '99:99'
         if (ta < tb) return -1
         if (ta > tb) return 1
         return 0
@@ -78,9 +78,10 @@ export function TasksProvider({ children }: { children: ReactNode }) {
             // that doesn't already exist for this date (deduplicated by title).
             const templates = repository.getDefaultTaskTemplates()
             if (templates.length > 0) {
-              const existingTitles = new Set(loaded.map((t) => t.title))
+              const existingTitles = new Set([...loaded.map((t) => t.title), ...repository.getTemplateTaskTitles(date)])
               for (const t of templates) {
                 if (!existingTitles.has(t.title)) {
+                  existingTitles.add(t.title)
                   loaded.push(
                     repository.createTask({
                       title: t.title,
@@ -145,7 +146,7 @@ export function TasksProvider({ children }: { children: ReactNode }) {
           isCompleted: false,
         })
         mutate((list) => [...list, created])
-        useSyncStore.getState().setPendingCount(useSyncStore.getState().pendingOps + 1)
+        useSyncStore.getState().setPendingCount(repository.getPendingOpsCountLocal())
       } catch (err) {
         console.warn('Failed to add task:', err)
       }
@@ -162,6 +163,7 @@ export function TasksProvider({ children }: { children: ReactNode }) {
           taskTime: patch.time,
         })
         if (updated) {
+          useSyncStore.getState().setPendingCount(repository.getPendingOpsCountLocal())
           mutate((list) => list.map((t) => (t.id === id ? updated : t)))
         }
       } catch (err) {
@@ -181,6 +183,7 @@ export function TasksProvider({ children }: { children: ReactNode }) {
           status: task.isCompleted ? 'pending' : 'completed',
         })
         if (updated) {
+          useSyncStore.getState().setPendingCount(repository.getPendingOpsCountLocal())
           mutate((list) => list.map((t) => (t.id === id ? updated : t)))
         }
       } catch (err) {
@@ -196,7 +199,7 @@ export function TasksProvider({ children }: { children: ReactNode }) {
       try {
         repository.deleteTask(id)
         mutate((list) => list.filter((t) => t.id !== id))
-        useSyncStore.getState().setPendingCount(useSyncStore.getState().pendingOps + 1)
+        useSyncStore.getState().setPendingCount(repository.getPendingOpsCountLocal())
       } catch (err) {
         console.warn('Failed to delete task:', err)
       }

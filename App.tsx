@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, Platform, StatusBar, StyleSheet, View } from 'react-native'
+import { ActivityIndicator, AppState, Platform, StatusBar, StyleSheet, View } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { NavigationContainer } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
@@ -9,13 +9,15 @@ import RootNavigator from './src/navigation/RootNavigator'
 import { useAuthStore } from './src/store/authStore'
 import { useSyncStore } from './src/store/syncStore'
 import { useCollabStore } from './src/store/collabStore'
+import { useFriendsStore } from './src/store/friendsStore'
 import { getDb } from './src/db/database'
 import * as syncQueue from './src/db/syncQueue'
 import { syncAll } from './src/services/syncService'
 import * as realtimeService from './src/services/realtimeService'
-import { setupNotificationChannels, setupNotificationListeners, requestNotificationPermissions, registerBackgroundTasks, consumeColdStartAlarm } from './src/services/notificationService'
+import { setupNotificationChannels, setupNotificationListeners, setupNotifeeAlarmListeners, requestNotificationPermissions, registerBackgroundTasks, consumeColdStartAlarm } from './src/services/notificationService'
+import { clearLocalSession } from './src/services/sessionService'
 import { useNotificationSettings } from './src/store/notificationSettings'
-import { updateTask, getTask } from './src/db/repository'
+import { updateTask, getTask, rescheduleAllTaskNotifications } from './src/db/repository'
 import { rescheduleTaskNotification } from './src/services/notificationService'
 import LoginScreen from './src/screens/auth/LoginScreen'
 import AlarmScreen from './src/components/AlarmScreen'
@@ -23,6 +25,11 @@ import type { AuthStackParamList } from './src/navigation/types'
 import { colors } from './src/theme'
 
 const AuthStack = createNativeStackNavigator<AuthStackParamList>()
+
+/** How often the app converges with the server while open (silent safety net). */
+const SYNC_INTERVAL_MS = 60_000
+/** Minimum gap between realtime re-subscribe attempts (AppState can flap). */
+const REALTIME_RETRY_MS = 10_000
 
 function Splash() {
   return (
@@ -42,6 +49,7 @@ function AuthStackScreen() {
 
 export default function App() {
   const { session, loading, user } = useAuthStore()
+  const userId = user?.id ?? null
   const [alarmTask, setAlarmTask] = useState<import('./src/services/notificationService').TaskNotificationContent | null>(null)
   const [reminderTask, setReminderTask] = useState<import('./src/services/notificationService').TaskNotificationContent | null>(null)
 
@@ -49,10 +57,34 @@ export default function App() {
   // NOTE: this hook MUST run before any early return — React requires a stable
   // hook order across renders (early returns above it caused a launch crash).
   useEffect(() => {
-    const listeners = setupNotificationListeners(
-      (data) => setAlarmTask(data),
-      (data) => setReminderTask(data),
-    )
+    // Nothing to listen for (and no reason to ask for the notification
+    // permission) while nobody is signed in. Signing in re-runs this effect.
+    if (!userId) return
+
+    // Only surface notifications for a signed-in account. A tap can be
+    // delivered while the login screen is showing (stale response from a
+    // previous session) — without this guard it would pop an alarm overlay as
+    // soon as somebody signed in.
+    const handleAlarm = (data: import('./src/services/notificationService').TaskNotificationContent) => {
+      // Accept while the session is still being restored (otherwise a
+      // notification tap that cold-starts the app would be dropped before
+      // getSession() resolves); the signed-out cleanup clears it afterwards.
+      const auth = useAuthStore.getState()
+      if (!auth.loading && !auth.user) return
+      setAlarmTask(data)
+    }
+    const handleReminder = (data: import('./src/services/notificationService').TaskNotificationContent) => {
+      const auth = useAuthStore.getState()
+      if (!auth.loading && !auth.user) return
+      setReminderTask(data)
+    }
+
+    const listeners = setupNotificationListeners(handleAlarm, handleReminder)
+
+    // Android: notifee drives the AlarmScreen takeover for alarms it
+    // schedules (foreground delivery and notification taps). It never launches
+    // the app over the lock screen.
+    const removeNotifeeListeners = setupNotifeeAlarmListeners(handleAlarm)
 
     // A tap on an alarm notification can be what cold-started the app — the
     // listener above misses taps made before it registered, so read (and
@@ -60,23 +92,56 @@ export default function App() {
     // alarm from re-opening the AlarmScreen on later launches.
     const coldStartAlarm = consumeColdStartAlarm()
     if (coldStartAlarm) setAlarmTask(coldStartAlarm)
-
     // Request permissions and set up channels/background tasks on app start
     void (async () => {
-      // Persisted notification settings must be loaded first — channels are
-      // created for the user's selected sounds.
-      await Promise.resolve(useNotificationSettings.persist.rehydrate())
-      const { granted } = await requestNotificationPermissions()
-      if (granted) {
+      try {
+        // Persisted notification settings must be loaded first — channels are
+        // created for the user's selected sounds.
+        await Promise.resolve(useNotificationSettings.persist.rehydrate())
+        // Channels BEFORE the permission request: on Android 13+ the OS prompt
+        // cannot appear until a channel exists — asking too early used to
+        // fail silently with 'denied', which blocked every notification and
+        // alarm while the screen was locked.
         await setupNotificationChannels()
+        const { granted } = await requestNotificationPermissions()
+        if (!granted) {
+          console.warn(
+            'App: notification permission not granted — nothing will ring while the screen is locked (see Settings → Notification permission)',
+          )
+        }
+        // Re-apply schedules on every launch: converts any leftover
+        // expo-scheduled alarms to notifee's alarm-clock notifications and
+        // heals tasks whose notifications were lost while the app was closed.
+        // (Done in the user-scoped effect below — the session isn't restored
+        // yet at this point, so calling it here only ever threw.)
+        if (useAuthStore.getState().user?.id !== userId) return
+        rescheduleAllTaskNotifications()
+        await registerBackgroundTasks()
+      } catch (err) {
+        console.warn('App: notification initialization failed:', err)
       }
-      await registerBackgroundTasks()
     })()
 
     return () => {
       listeners.remove()
+      removeNotifeeListeners()
     }
-  }, [])
+  }, [userId])
+
+  // Session-scoped side effects.
+  //  * Signed in: (re)apply notification schedules now that the user is known —
+  //    the mount effect above runs before getSession() resolves, so it can't.
+  //  * Signed out: scrub this device. Logging out must leave no tasks, friend
+  //    data, pending sync ops, alarms, badges, or realtime channels behind,
+  //    otherwise the next account inherits the previous one's data (and the
+  //    phone keeps ringing for a user who is no longer signed in).
+  useEffect(() => {
+    if (loading) return
+    if (userId) return
+    setAlarmTask(null)
+    setReminderTask(null)
+    void clearLocalSession()
+  }, [loading, userId])
 
   if (loading) {
     return <Splash />
@@ -144,14 +209,16 @@ function AppSync({ user }: { user: import('@supabase/supabase-js').User | null }
   const { setOnline, setSyncing, setLastSync, setPendingCount } = useSyncStore()
   const realtimeSubscribed = useRef(false)
   const netInfoUnsub = useRef<(() => void) | null>(null)
+  const lastRealtimeAttempt = useRef(0)
 
   useEffect(() => {
     getDb()
 
-    let unsub: (() => void) | null = null
+    let disposed = false
 
     const setupNetInfo = async () => {
       const initial = await NetInfo.fetch()
+      if (disposed) return
       setOnline(initial.isConnected ?? false)
       netInfoUnsub.current = NetInfo.addEventListener((state) => {
         setOnline(state.isConnected ?? false)
@@ -161,17 +228,47 @@ function AppSync({ user }: { user: import('@supabase/supabase-js').User | null }
       })
     }
 
-    setupNetInfo()
+    void setupNetInfo().catch((err: unknown) => console.warn('Connectivity setup failed:', err))
 
     if (user) {
       realtimeService.subscribe(user.id)
       realtimeSubscribed.current = true
       useCollabStore.getState().refreshPendingCount()
+      useFriendsStore.getState().refreshPendingCount()
       void runSync()
     }
 
+    // Sync safety net — fixes "changes only show up after a manual
+    // pull-to-refresh":
+    //  * On resume: catch up the moment the app returns to the foreground, and
+    //    re-establish the realtime channel if it dropped while backgrounded.
+    //  * While open: converge about once a minute, so another device's changes
+    //    appear unaided even if the realtime stream is silent.
+    const appStateSub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active' || !user) return
+      if (
+        !realtimeService.isLive() &&
+        Date.now() - lastRealtimeAttempt.current > REALTIME_RETRY_MS
+      ) {
+        lastRealtimeAttempt.current = Date.now()
+        realtimeService.subscribe(user.id)
+        realtimeSubscribed.current = true
+      }
+      void runSync({ silent: true })
+    })
+
+    const syncInterval = user
+      ? setInterval(() => {
+          if (useSyncStore.getState().isOnline) void runSync({ silent: true })
+        }, SYNC_INTERVAL_MS)
+      : null
+
     return () => {
+      disposed = true
+      appStateSub.remove()
+      if (syncInterval) clearInterval(syncInterval)
       netInfoUnsub.current?.()
+      netInfoUnsub.current = null
       if (realtimeSubscribed.current) {
         realtimeService.unsubscribe()
         realtimeSubscribed.current = false
@@ -182,24 +279,40 @@ function AppSync({ user }: { user: import('@supabase/supabase-js').User | null }
   return null
 }
 
-async function runSync(): Promise<void> {
+/**
+ * One shared sync round-trip. Concurrent callers (launch, connectivity
+ * restore, resume, periodic tick) dedupe onto the same promise so network
+ * calls can't stack. `silent` runs skip the "Syncing…" banner — they happen
+ * constantly — but still report last-sync/pending state.
+ */
+let syncInFlight: Promise<void> | null = null
+
+async function runSync(options: { silent?: boolean } = {}): Promise<void> {
+  if (syncInFlight) return syncInFlight
   const user = useAuthStore.getState().user
   if (!user) return
 
+  const silent = options.silent ?? false
   const { setSyncing, setLastSync, setPendingCount } = useSyncStore.getState()
 
-  setSyncing(true)
-  try {
-    const result = await syncAll()
-    if (result.success && (result.pushed > 0 || result.pulled > 0)) {
-      setLastSync(new Date().toISOString())
+  syncInFlight = (async () => {
+    if (!silent) setSyncing(true)
+    try {
+      const result = await syncAll()
+      if (useAuthStore.getState().user?.id !== user.id) return
+      if (result.success && (result.pushed > 0 || result.pulled > 0)) {
+        setLastSync(new Date().toISOString())
+      }
+      setPendingCount(syncQueue.count())
+    } catch (err) {
+      console.warn('App: sync failed:', err)
+    } finally {
+      if (!silent) setSyncing(false)
+      syncInFlight = null
     }
-    setPendingCount(syncQueue.count())
-  } catch (err) {
-    console.warn('App: sync failed:', err)
-  } finally {
-    setSyncing(false)
-  }
+  })()
+
+  return syncInFlight
 }
 
 const styles = StyleSheet.create({

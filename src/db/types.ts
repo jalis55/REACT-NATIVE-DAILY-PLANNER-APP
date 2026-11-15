@@ -13,10 +13,7 @@ export type TaskRow = {
   /** Owner display name for shared tasks (denormalized by get_my_tasks). */
   owner_name?: string | null
   updated_at: string
-  /**
-   * Local-only bookkeeping. Optional: neither the local DDL nor the server
-   * tasks table defines this column (rows coming from sync simply lack it).
-   */
+  /** Persisted creation time; older rows fall back to their first known update. */
   created_at?: string
   /** Notification/alarm settings (local-only columns) */
   reminder_offset_minutes?: number // 0 = alarm at exact time, >0 = reminder before, null = no notification
@@ -50,6 +47,24 @@ export type TaskCollaboratorRow = {
 
 export type CollabRequestStatus = 'pending' | 'accepted' | 'rejected' | 'cancelled'
 
+export type FriendshipStatus = 'pending' | 'accepted'
+
+export type FriendshipRow = {
+  id: string
+  from_uid: string
+  to_uid: string
+  status: FriendshipStatus
+  created_at: string
+  /**
+   * The OTHER party, denormalized for offline display — same trick as
+   * collab_requests.task_title. friend_name/friend_email are local-only
+   * (filled at pull/realtime-fill time; never sent back to the server).
+   */
+  friend_uid: string
+  friend_name: string | null
+  friend_email: string | null
+}
+
 export type CollabRequestRow = {
   id: string
   from_uid: string
@@ -68,4 +83,30 @@ export type DefaultTaskTemplate = {
   task_time: string
   sort_order: number
   created_at: string
+}
+
+// ---------------------------------------------------------------------------
+// Reports / task history
+// ---------------------------------------------------------------------------
+
+export type TaskHistoryStatus = 'all' | 'completed' | 'incomplete' | 'overdue'
+export type TaskHistoryScope = 'mine' | 'shared' | 'all'
+
+export type TaskHistoryQuery = {
+  /** Signed-in user — required for the 'mine' / 'shared' scopes. */
+  meId: string
+  /** Inclusive "YYYY-MM-DD" bounds. Omit for all time. */
+  from?: string
+  to?: string
+  status: TaskHistoryStatus
+  scope: TaskHistoryScope
+  search?: string
+  /** Soft-deleted tasks are excluded by default. */
+  includeDeleted?: boolean
+}
+
+export type TaskHistorySummary = {
+  total: number
+  completed: number
+  incomplete: number
 }

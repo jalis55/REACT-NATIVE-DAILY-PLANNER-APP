@@ -16,8 +16,11 @@ import TaskManagementScreen from '../screens/TaskManagementScreen'
 import DefaultTasksScreen from '../screens/DefaultTasksScreen'
 import TaskDetailScreen from '../screens/TaskDetailScreen'
 import SearchUsersScreen from '../screens/SearchUsersScreen'
+import FriendsScreen from '../screens/FriendsScreen'
+import ReportsScreen from '../screens/ReportsScreen'
 import type { RootTabParamList, MainStackParamList } from './types'
 import { useCollabStore } from '../store/collabStore'
+import { useFriendsStore } from '../store/friendsStore'
 import { colors } from '../theme'
 
 type IconName = ComponentProps<typeof Ionicons>['name']
@@ -32,7 +35,10 @@ const TABS: Record<string, { label: string; icon: IconName; iconOutline: IconNam
 
 function TabBar({ state, navigation }: BottomTabBarProps) {
   const insets = useSafeAreaInsets()
-  const pendingCount = useCollabStore((s) => s.pendingCount)
+  // One social badge: shared-task requests + incoming friend requests.
+  const collabPending = useCollabStore((s) => s.pendingCount)
+  const friendPending = useFriendsStore((s) => s.pendingCount)
+  const pendingCount = collabPending + friendPending
 
   return (
     <View style={[styles.bar, { paddingBottom: Math.max(insets.bottom, 8) }]}>
@@ -97,6 +103,8 @@ export default function RootNavigator() {
         <Stack.Screen name="TaskManagement" component={TaskManagementScreen} />
         <Stack.Screen name="TaskDetail" component={TaskDetailScreen} />
         <Stack.Screen name="SearchUsers" component={SearchUsersScreen} />
+        <Stack.Screen name="Friends" component={FriendsScreen} />
+        <Stack.Screen name="Reports" component={ReportsScreen} />
       </Stack.Navigator>
     </NavigationContainer>
   )

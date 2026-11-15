@@ -1,20 +1,25 @@
 import { useCallback, useState } from 'react'
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { useFocusEffect } from '@react-navigation/native'
+import { useFocusEffect, useNavigation } from '@react-navigation/native'
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { Ionicons } from '@expo/vector-icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { getIncomingCollabRequests, updateCollabRequestStatus, upsertCollabRequest } from '../db/database'
 import type { CollabRequestRow } from '../db/types'
 import { useAuthStore } from '../store/authStore'
 import { useCollabStore } from '../store/collabStore'
+import { useFriendsStore } from '../store/friendsStore'
 import { acceptCollabRequest, fetchAllIncomingRequests, fetchSenderNames, rejectCollabRequest } from '../lib/collab'
+import type { MainStackParamList } from '../navigation/types'
 import { colors, radius, spacing } from '../theme'
 import { formatDateLabel } from '../utils/date'
 
 export default function InboxScreen() {
   const insets = useSafeAreaInsets()
+  const navigation = useNavigation<NativeStackNavigationProp<MainStackParamList>>()
   const user = useAuthStore((s) => s.user)
   const refreshPendingCount = useCollabStore((s) => s.refreshPendingCount)
+  const friendPending = useFriendsStore((s) => s.pendingCount)
   const [requests, setRequests] = useState<CollabRequestRow[]>([])
   const [senderNames, setSenderNames] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
@@ -35,6 +40,7 @@ export default function InboxScreen() {
       // of being re-upserted as pending forever.
       const remote = await fetchAllIncomingRequests(user.id)
       const names = await fetchSenderNames(remote.map((r) => r.from_uid)).catch(() => ({}))
+      if (useAuthStore.getState().user?.id !== user.id) return
       setSenderNames((prev) => ({ ...prev, ...names }))
       for (const r of remote) {
         upsertCollabRequest({ id: r.id, from_uid: r.from_uid, to_uid: r.to_uid, to_email: r.to_email, task_id: r.task_id, task_title: r.task_title ?? '', task_date: r.task_date, status: r.status as CollabRequestRow['status'], created_at: r.created_at })
@@ -57,6 +63,7 @@ export default function InboxScreen() {
     try {
       if (kind === 'accepted') await acceptCollabRequest(id)
       else await rejectCollabRequest(id)
+      if (useAuthStore.getState().user?.id !== user?.id) return
       updateCollabRequestStatus(id, kind)
       setRequests((prev) => prev.filter((r) => r.id !== id))
       refreshPendingCount()
@@ -69,13 +76,32 @@ export default function InboxScreen() {
       setError(`${label} failed — ${msg.slice(0, 140)}`)
     }
     finally { setActingId(null) }
-  }, [actingId, refreshPendingCount])
+  }, [actingId, refreshPendingCount, user])
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top + spacing.md }]}>
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Inbox</Text>
-        <Text style={styles.headerSub}>{requests.length === 0 ? 'No pending requests' : `${requests.length} pending`}</Text>
+        <View style={styles.headerTitles}>
+          <Text style={styles.headerTitle}>Inbox</Text>
+          <Text style={styles.headerSub}>{requests.length === 0 ? 'No pending requests' : `${requests.length} pending`}</Text>
+        </View>
+        <Pressable
+          style={styles.friendsBtn}
+          onPress={() => navigation.navigate('Friends')}
+          accessibilityRole="button"
+          accessibilityLabel={
+            friendPending > 0 ? `Friends, ${friendPending} pending friend requests` : 'Friends'
+          }
+        >
+          <Ionicons name="person-add-outline" size={20} color={colors.brandStrong} />
+          {friendPending > 0 ? (
+            <View style={styles.friendsBadge}>
+              <Text style={styles.friendsBadgeText}>
+                {friendPending > 99 ? '99+' : String(friendPending)}
+              </Text>
+            </View>
+          ) : null}
+        </Pressable>
       </View>
       {loading ? (
         <View style={styles.center}><ActivityIndicator size="large" color={colors.brandStrong} /></View>
@@ -130,9 +156,13 @@ function RequestCard({ req, sender, acting, onAccept, onReject }: { req: CollabR
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.app },
-  header: { paddingHorizontal: spacing.lg, paddingBottom: spacing.md, backgroundColor: colors.surface, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line },
+  header: { flexDirection: 'row', alignItems: 'flex-start', paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.md, backgroundColor: colors.surface, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line },
+  headerTitles: { flex: 1 },
   headerTitle: { fontSize: 20, fontWeight: '800', color: colors.ink },
   headerSub: { marginTop: 2, fontSize: 12, fontWeight: '600', color: colors.inkSoft },
+  friendsBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.brandSoft, alignItems: 'center', justifyContent: 'center' },
+  friendsBadge: { position: 'absolute', top: -2, right: -2, minWidth: 18, height: 18, borderRadius: 9, backgroundColor: colors.danger, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
+  friendsBadgeText: { fontSize: 10, fontWeight: '800', color: colors.surface },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   content: { padding: spacing.lg, paddingBottom: 120, gap: spacing.md },
   error: { fontSize: 13, fontWeight: '600', color: colors.danger },

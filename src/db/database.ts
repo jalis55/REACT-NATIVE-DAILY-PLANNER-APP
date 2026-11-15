@@ -1,4 +1,5 @@
 import * as SQLite from 'expo-sqlite'
+import { todayKey } from '../utils/date'
 import type {
   TaskRow,
   SyncQueueRow,
@@ -6,10 +7,13 @@ import type {
   SyncOp,
   CollabRequestRow,
   CollabRequestStatus,
+  FriendshipRow,
+  TaskHistoryQuery,
+  TaskHistorySummary,
 } from './types'
 
 const DB_NAME = 'taskcollab.db'
-const SCHEMA_VERSION = 5
+const SCHEMA_VERSION = 8
 
 let db: SQLite.SQLiteDatabase | null = null
 
@@ -108,6 +112,10 @@ export function initDb(database: SQLite.SQLiteDatabase): void {
   migrateV3(database)
   migrateV4(database)
   migrateV5(database)
+  migrateV6(database)
+  migrateV7(database)
+  ensureColumn(database, 'tasks', 'created_at', 'TEXT')
+  database.execSync('UPDATE tasks SET created_at = updated_at WHERE created_at IS NULL')
 }
 
 /**
@@ -165,6 +173,65 @@ function migrateV5(database: SQLite.SQLiteDatabase): void {
   ensureColumn(database, 'tasks', 'source', 'TEXT')
 }
 
+/**
+ * Phase 6 (schema version 6): friendships (the friends feature).
+ * Additive migration only — NEVER reset/drop user data.
+ */
+function migrateV6(database: SQLite.SQLiteDatabase): void {
+  database.execSync(`
+    CREATE TABLE IF NOT EXISTS friendships (
+      id TEXT PRIMARY KEY NOT NULL,
+      from_uid TEXT NOT NULL,
+      to_uid TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted')),
+      created_at TEXT NOT NULL,
+      friend_uid TEXT NOT NULL,
+      friend_name TEXT,
+      friend_email TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_friendships_to_uid ON friendships(to_uid);
+    CREATE INDEX IF NOT EXISTS idx_friendships_from_uid ON friendships(from_uid);
+    CREATE INDEX IF NOT EXISTS idx_friendships_status ON friendships(status);
+  `)
+}
+
+/**
+ * Phase 7 (schema version 7): reports/history.
+ * Additive index only — the history queries filter by date + status.
+ */
+function migrateV7(database: SQLite.SQLiteDatabase): void {
+  database.execSync(`
+    CREATE INDEX IF NOT EXISTS idx_tasks_date_status ON tasks(task_date, status);
+    CREATE INDEX IF NOT EXISTS idx_tasks_owner_date_status ON tasks(owner_id, task_date, status);
+  `)
+}
+
+/**
+ * Remove every trace of the signed-in user's data from this device.
+ *
+ * Called on sign-out (and on a logged-out cold start) so the login screen and
+ * the *next* account can never see the previous user's tasks, friends,
+ * requests, templates, or pending sync operations. Device-level preferences
+ * (notification sounds, permission state) are intentionally kept.
+ */
+export function wipeAllUserData(): void {
+  const db = getDb()
+  db.execSync(`
+    DELETE FROM tasks;
+    DELETE FROM sync_queue;
+    DELETE FROM task_collaborators;
+    DELETE FROM collab_requests;
+    DELETE FROM friendships;
+    DELETE FROM default_task_templates;
+    DELETE FROM last_sync;
+    INSERT INTO last_sync (key, value) VALUES ('last_sync_at', '1970-01-01T00:00:00.000Z');
+    INSERT INTO last_sync (key, value) VALUES ('schema_version', '${SCHEMA_VERSION}')
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+  `)
+  console.log('[database] Cleared all local user data')
+}
+
 export function getAllTasks(date: string): TaskRow[] {
   const db = getDb()
   return db.getAllSync<TaskRow>(
@@ -178,6 +245,107 @@ export function getTaskById(id: string): TaskRow | null {
   return db.getFirstSync<TaskRow>('SELECT * FROM tasks WHERE id = ? AND is_deleted = 0', [id])
 }
 
+// ---------------------------------------------------------------------------
+// Reports / task history
+// ---------------------------------------------------------------------------
+
+/**
+ * Shared WHERE builder so the page query and the summary always agree.
+ * `id NOT LIKE 'default:%'` drops the local-only "Plan your day" placeholder —
+ * it is not a real task and must never appear in a report.
+ */
+function buildHistoryWhere(query: TaskHistoryQuery): {
+  where: string
+  params: (string | number)[]
+} {
+  const clauses: string[] = ["id NOT LIKE 'default:%'"]
+  const params: (string | number)[] = []
+
+  if (!query.includeDeleted) clauses.push('is_deleted = 0')
+  if (query.from) {
+    clauses.push('task_date >= ?')
+    params.push(query.from)
+  }
+  if (query.to) {
+    clauses.push('task_date <= ?')
+    params.push(query.to)
+  }
+
+  switch (query.status) {
+    case 'completed':
+      clauses.push("status = 'completed'")
+      break
+    case 'incomplete':
+      clauses.push("status = 'pending'")
+      break
+    case 'overdue':
+      clauses.push("status = 'pending'")
+      clauses.push('task_date < ?')
+      params.push(todayKey())
+      break
+  }
+
+  if (query.scope === 'mine') {
+    clauses.push('owner_id = ?')
+    params.push(query.meId)
+  } else if (query.scope === 'shared') {
+    clauses.push('owner_id <> ?')
+    params.push(query.meId)
+  }
+
+  const term = query.search?.trim()
+  if (term) {
+    // Escape LIKE wildcards so searching for "50%" matches literally.
+    const escaped = term.replace(/[\\%_]/g, (ch) => `\\${ch}`)
+    clauses.push("title LIKE ? ESCAPE '\\'")
+    params.push(`%${escaped}%`)
+  }
+
+  return { where: `WHERE ${clauses.join(' AND ')}`, params }
+}
+
+/**
+ * One page of history, newest planned date first (then earliest time of day).
+ * Returns `hasMore` so the screen can paginate without a second COUNT query.
+ */
+export function getTaskHistoryPage(
+  query: TaskHistoryQuery,
+  limit = 100,
+  offset = 0,
+): { rows: TaskRow[]; hasMore: boolean } {
+  const db = getDb()
+  const { where, params } = buildHistoryWhere(query)
+  const safeLimit = Math.min(Math.max(Math.trunc(limit) || 100, 1), 500)
+  const safeOffset = Math.max(Math.trunc(offset) || 0, 0)
+
+  const rows = db.getAllSync<TaskRow>(
+    `SELECT * FROM tasks ${where}
+      ORDER BY task_date DESC,
+               CASE WHEN task_time = '' THEN 1 ELSE 0 END ASC,
+               task_time ASC,
+               rowid ASC
+      LIMIT ? OFFSET ?`,
+    [...params, safeLimit + 1, safeOffset],
+  )
+
+  return { rows: rows.slice(0, safeLimit), hasMore: rows.length > safeLimit }
+}
+
+/** Counts for the summary cards — computed in SQLite, not by loading rows. */
+export function getTaskHistorySummary(query: TaskHistoryQuery): TaskHistorySummary {
+  const db = getDb()
+  const { where, params } = buildHistoryWhere(query)
+  const row = db.getFirstSync<{ total: number; completed: number | null }>(
+    `SELECT COUNT(*) AS total,
+            SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed
+       FROM tasks ${where}`,
+    params,
+  )
+  const total = row?.total ?? 0
+  const completed = row?.completed ?? 0
+  return { total, completed, incomplete: total - completed }
+}
+
 /** Includes soft-deleted rows — needed by the push owner-guard. */
 export function getRawTaskById(id: string): TaskRow | null {
   const db = getDb()
@@ -187,8 +355,8 @@ export function getRawTaskById(id: string): TaskRow | null {
 export function upsertTask(task: TaskRow): void {
   const db = getDb()
   db.runSync(
-    `INSERT INTO tasks (id, owner_id, title, task_date, task_time, status, is_deleted, is_shared, owner_name, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO tasks (id, owner_id, title, task_date, task_time, status, is_deleted, is_shared, owner_name, updated_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        owner_id = excluded.owner_id,
        title = excluded.title,
@@ -210,6 +378,7 @@ export function upsertTask(task: TaskRow): void {
       task.is_shared ?? 0,
       task.owner_name ?? null,
       task.updated_at,
+      task.created_at ?? task.updated_at,
     ],
   )
   // Local-only columns: written only when provided (non-null). Sync pulls
@@ -391,4 +560,120 @@ export function getPendingIncomingCount(toUid: string): number {
 export function updateCollabRequestStatus(id: string, status: CollabRequestStatus): void {
   const db = getDb()
   db.runSync('UPDATE collab_requests SET status = ? WHERE id = ?', [status, id])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6: friendships (local mirrors, kept fresh via sync + realtime)
+// ---------------------------------------------------------------------------
+
+/**
+ * friend_name / friend_email are local-only: realtime events don't carry
+ * them, so COALESCE keeps whatever we already know instead of blanking it.
+ */
+export function upsertFriendship(row: FriendshipRow): void {
+  const db = getDb()
+  db.runSync(
+    `INSERT INTO friendships (id, from_uid, to_uid, status, created_at, friend_uid, friend_name, friend_email)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       from_uid = excluded.from_uid,
+       to_uid = excluded.to_uid,
+       status = excluded.status,
+       created_at = excluded.created_at,
+       friend_uid = excluded.friend_uid,
+       friend_name = COALESCE(excluded.friend_name, friendships.friend_name),
+       friend_email = COALESCE(excluded.friend_email, friendships.friend_email)`,
+    [
+      row.id,
+      row.from_uid,
+      row.to_uid,
+      row.status,
+      row.created_at,
+      row.friend_uid,
+      row.friend_name,
+      row.friend_email,
+    ],
+  )
+}
+
+export function removeFriendship(id: string): void {
+  const db = getDb()
+  db.runSync('DELETE FROM friendships WHERE id = ?', [id])
+}
+
+export function getFriendshipById(id: string): FriendshipRow | null {
+  const db = getDb()
+  return db.getFirstSync<FriendshipRow>('SELECT * FROM friendships WHERE id = ?', [id])
+}
+
+/** Backfill names after a realtime INSERT (payload has no profile fields). */
+export function updateFriendshipProfile(
+  id: string,
+  name: string | null,
+  email: string | null,
+): void {
+  const db = getDb()
+  db.runSync('UPDATE friendships SET friend_name = ?, friend_email = ? WHERE id = ?', [
+    name,
+    email,
+    id,
+  ])
+}
+
+/** Accepted friendships — friend_uid/friend_name/friend_email already denormalized. */
+export function getFriendships(meId: string): FriendshipRow[] {
+  const db = getDb()
+  return db.getAllSync<FriendshipRow>(
+    `SELECT * FROM friendships
+      WHERE status = 'accepted' AND (from_uid = ? OR to_uid = ?)
+      ORDER BY created_at DESC, rowid DESC`,
+    [meId, meId],
+  )
+}
+
+/** Incoming pending requests (the "wants to be friends" list). */
+export function getIncomingFriendRequests(meId: string): FriendshipRow[] {
+  const db = getDb()
+  return db.getAllSync<FriendshipRow>(
+    `SELECT * FROM friendships
+      WHERE to_uid = ? AND status = 'pending'
+      ORDER BY created_at DESC, rowid DESC`,
+    [meId],
+  )
+}
+
+/** Outgoing pending requests (the "request sent, awaiting" list). */
+export function getOutgoingFriendRequests(meId: string): FriendshipRow[] {
+  const db = getDb()
+  return db.getAllSync<FriendshipRow>(
+    `SELECT * FROM friendships
+      WHERE from_uid = ? AND status = 'pending'
+      ORDER BY created_at DESC, rowid DESC`,
+    [meId],
+  )
+}
+
+/** Badge count — incoming pending requests only (mirrors collab requests). */
+export function getPendingFriendCount(meId: string): number {
+  const db = getDb()
+  const row = db.getFirstSync<{ count: number }>(
+    "SELECT COUNT(*) AS count FROM friendships WHERE to_uid = ? AND status = 'pending'",
+    [meId],
+  )
+  return row?.count ?? 0
+}
+
+/**
+ * Server truth: friendships are never created locally, so anything the pull
+ * did NOT return no longer exists server-side (rejected/cancelled/unfriended
+ * while this device was away) — drop it instead of showing a ghost friend.
+ */
+export function pruneFriendships(keepIds: string[]): void {
+  const db = getDb()
+  if (keepIds.length === 0) {
+    db.runSync('DELETE FROM friendships')
+    return
+  }
+  const placeholders = keepIds.map(() => '?').join(',')
+  db.runSync(`DELETE FROM friendships WHERE id NOT IN (${placeholders})`, keepIds)
 }

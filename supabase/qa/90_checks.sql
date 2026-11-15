@@ -1,4 +1,4 @@
--- Phase 3 QA harness: functional + RLS assertions for migrations 001-004.
+-- Phase 3 QA harness: functional + RLS assertions for migrations 001-007.
 -- Run as superuser (postgres) after the stub + migrations.
 
 create schema if not exists qa;
@@ -466,6 +466,159 @@ end $do$;
 
 reset role;
 
+-- ===================== G: friendships (friends feature) ====================
+-- Seed a third account so "a stranger sees nothing" is testable.
+insert into auth.users (id, email, raw_user_meta_data) values
+  ('33333333-3333-3333-3333-333333333333', 'charlie@example.com', '{"name": "Charlie"}')
+on conflict (id) do nothing;
+
+set test.uid = '11111111-1111-1111-1111-111111111111';
+set role authenticated;
+
+do $do$
+declare v_rows int;
+begin
+  insert into public.friendships (from_uid, to_uid)
+  values ('11111111-1111-1111-1111-111111111111',
+          '22222222-2222-2222-2222-222222222222');
+  get diagnostics v_rows = row_count;
+  perform qa.check('G1 sender CAN insert a pending friendship', v_rows = 1, 'rows=' || v_rows);
+end $do$;
+
+do $do$
+declare v_code text;
+begin
+  begin
+    insert into public.friendships (from_uid, to_uid, status)
+    values ('11111111-1111-1111-1111-111111111111',
+            '33333333-3333-3333-3333-333333333333', 'accepted');
+    v_code := 'no-error';
+  exception when others then
+    v_code := sqlstate;
+  end;
+  perform qa.check('G2 insert with status accepted raises 42501 (cannot self-accept)',
+    v_code = '42501', 'sqlstate=' || v_code);
+end $do$;
+
+do $do$
+declare v_code text;
+begin
+  begin
+    insert into public.friendships (from_uid, to_uid)
+    values ('22222222-2222-2222-2222-222222222222',
+            '33333333-3333-3333-3333-333333333333');
+    v_code := 'no-error';
+  exception when others then
+    v_code := sqlstate;
+  end;
+  perform qa.check('G3 forging from_uid (sender != me) raises 42501',
+    v_code = '42501', 'sqlstate=' || v_code);
+end $do$;
+
+do $do$
+declare v_rows int;
+begin
+  update public.friendships set status = 'accepted'
+   where from_uid = '11111111-1111-1111-1111-111111111111';
+  get diagnostics v_rows = row_count;
+  perform qa.check('G4 sender CANNOT accept their own request (0 rows)',
+    v_rows = 0, 'rows=' || v_rows);
+end $do$;
+
+reset role;
+set test.uid = '33333333-3333-3333-3333-333333333333';
+set role authenticated;
+
+select qa.check(
+  'G5 third party sees no friendships',
+  (select count(*) from public.friendships) = 0
+);
+
+do $do$
+declare v_rows int;
+begin
+  delete from public.friendships;
+  get diagnostics v_rows = row_count;
+  perform qa.check('G6 non-party DELETE affects 0 rows', v_rows = 0, 'rows=' || v_rows);
+end $do$;
+
+reset role;
+set test.uid = '22222222-2222-2222-2222-222222222222';
+set role authenticated;
+
+select qa.check(
+  'G7 receiver sees exactly the friendship',
+  (select count(*) from public.friendships) = 1
+);
+
+do $do$
+declare v_rows int;
+begin
+  update public.friendships set status = 'accepted'
+   where to_uid = '22222222-2222-2222-2222-222222222222';
+  get diagnostics v_rows = row_count;
+  perform qa.check('G8 receiver CAN accept', v_rows = 1, 'rows=' || v_rows);
+end $do$;
+
+do $do$
+declare v_rows int;
+begin
+  delete from public.friendships
+   where to_uid = '22222222-2222-2222-2222-222222222222';
+  get diagnostics v_rows = row_count;
+  perform qa.check('G9 receiver CAN delete (reject or unfriend)', v_rows = 1, 'rows=' || v_rows);
+end $do$;
+
+reset role;
+
+-- Identity mutation must not turn a legitimate request into a forged grant.
+set test.uid = '11111111-1111-1111-1111-111111111111';
+set role authenticated;
+do $$
+begin
+  begin
+    insert into public.collab_requests (from_uid, to_uid, to_email, task_id, task_title, status)
+    values ('11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222',
+            'bob@example.com', 'bbbbbbbb-1111-1111-1111-111111111111', 'Forged', 'pending');
+    perform qa.check('H1 non-owner cannot invite to another task', false);
+  exception when insufficient_privilege then
+    perform qa.check('H1 non-owner cannot invite to another task', true);
+  end;
+end $$;
+reset role;
+
+insert into public.tasks (id, owner_id, title, task_date)
+values ('aaaaaaaa-9999-9999-9999-999999999999', '11111111-1111-1111-1111-111111111111', 'Identity test', '2026-11-10');
+insert into public.collab_requests (id, from_uid, to_uid, to_email, task_id, task_title, status)
+values ('cccccccc-9999-9999-9999-999999999999',
+        '11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222',
+        'bob@example.com', 'aaaaaaaa-9999-9999-9999-999999999999', 'Identity test', 'pending');
+insert into public.friendships (id, from_uid, to_uid)
+values ('dddddddd-9999-9999-9999-999999999999',
+        '11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222');
+
+set test.uid = '22222222-2222-2222-2222-222222222222';
+set role authenticated;
+do $$
+begin
+  begin
+    update public.collab_requests
+       set task_id = 'bbbbbbbb-1111-1111-1111-111111111111', status = 'accepted'
+     where id = 'cccccccc-9999-9999-9999-999999999999';
+    perform qa.check('H2 receiver cannot retarget invitation', false);
+  exception when insufficient_privilege then
+    perform qa.check('H2 receiver cannot retarget invitation', true);
+  end;
+  begin
+    update public.friendships set created_at = created_at + interval '1 day', status = 'accepted'
+     where id = 'dddddddd-9999-9999-9999-999999999999';
+    perform qa.check('H3 receiver cannot rewrite friendship identity', false);
+  exception when insufficient_privilege then
+    perform qa.check('H3 receiver cannot rewrite friendship identity', true);
+  end;
+end $$;
+reset role;
+
 -- ===================== results ==============================================
 \echo ''
 \echo '================ PHASE 3 MIGRATION QA RESULTS ================'
@@ -476,3 +629,11 @@ select count(*) filter (where ok) as passed,
        count(*) as total
   from qa.results;
 select label as failing_checks from qa.results where not ok;
+
+-- Make assertion failures fail CI instead of merely printing FAIL rows.
+do $$
+begin
+  if exists (select 1 from qa.results where not ok) then
+    raise exception 'Migration QA assertions failed';
+  end if;
+end $$;

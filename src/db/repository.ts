@@ -11,8 +11,10 @@ import {
   getPendingOpsCount,
   getSyncedTasksSince,
   getDb,
+  getTaskHistoryPage,
+  getTaskHistorySummary,
 } from '../db/database'
-import type { TaskRow, DefaultTaskTemplate } from '../db/types'
+import type { TaskRow, DefaultTaskTemplate, TaskHistoryQuery, TaskHistorySummary } from '../db/types'
 import type { Task } from '../types'
 import { uuidv4 } from '../utils/uuid'
 import { todayKey } from '../utils/date'
@@ -88,6 +90,39 @@ export function getTask(taskId: string): Task | null {
   return row ? taskRowToTask(row) : null
 }
 
+// ---------------------------------------------------------------------------
+// Reports / task history
+// ---------------------------------------------------------------------------
+
+/** Filters chosen in the Reports screen (the current user is filled in here). */
+export type ReportFilters = Omit<TaskHistoryQuery, 'meId'>
+
+export type ReportTask = Task & {
+  /** Soft-deleted rows are only present when "Show deleted" is enabled. */
+  isDeleted: boolean
+  updatedAt: string
+}
+
+export function getReportPage(
+  filters: ReportFilters,
+  limit = 100,
+  offset = 0,
+): { items: ReportTask[]; hasMore: boolean } {
+  const { rows, hasMore } = getTaskHistoryPage({ ...filters, meId: getOwnerId() }, limit, offset)
+  return {
+    items: rows.map((row) => ({
+      ...taskRowToTask(row),
+      isDeleted: row.is_deleted === 1,
+      updatedAt: row.updated_at,
+    })),
+    hasMore,
+  }
+}
+
+export function getReportSummary(filters: ReportFilters): TaskHistorySummary {
+  return getTaskHistorySummary({ ...filters, meId: getOwnerId() })
+}
+
 export function createTask(input: NewTaskInput): Task {
   const ownerId = getOwnerId()
   const now = nowISO()
@@ -128,7 +163,7 @@ export function createTask(input: NewTaskInput): Task {
   })
 
   // Schedule notification if task has a time
-  if (input.taskTime && input.taskTime.trim() !== '') {
+  if (!input.isCompleted && input.taskTime && input.taskTime.trim() !== '') {
     const task = taskRowToTask(taskRow)
     scheduleTaskNotification(task, {
       reminderOffsetMinutes: reminderOffset,
@@ -136,13 +171,8 @@ export function createTask(input: NewTaskInput): Task {
       sound: sound as boolean,
       vibration: vibration as boolean,
     }).then((notificationId) => {
-      if (notificationId) {
-        const db = getDb()
-        db.runSync(
-          'UPDATE tasks SET notification_id = ? WHERE id = ?',
-          [notificationId, id],
-        )
-      }
+      if (useAuthStore.getState().user?.id !== ownerId) return
+      getDb().runSync('UPDATE tasks SET notification_id = ? WHERE id = ?', [notificationId, id])
     }).catch((err) => {
       console.warn('Failed to schedule notification:', err)
     })
@@ -186,7 +216,7 @@ export function updateTask(taskId: string, patch: TaskUpdate): Task | null {
   const newTaskTime = patch.taskTime ?? existing.task_time
   const hasTime = newTaskTime && newTaskTime.trim() !== ''
   
-  if (hasTime) {
+  if (hasTime && updatedRow.status !== 'completed' && !updatedRow.is_deleted) {
     const isAlarm = reminderOffset === 0
     // Reschedule notification
     rescheduleTaskNotification(taskRowToTask(updatedRow), {
@@ -195,13 +225,8 @@ export function updateTask(taskId: string, patch: TaskUpdate): Task | null {
       sound,
       vibration,
     }).then((notificationId) => {
-      if (notificationId) {
-        const db = getDb()
-        db.runSync(
-          'UPDATE tasks SET notification_id = ? WHERE id = ?',
-          [notificationId, taskId],
-        )
-      }
+      if (useAuthStore.getState().user?.id !== ownerId) return
+      getDb().runSync('UPDATE tasks SET notification_id = ? WHERE id = ?', [notificationId, taskId])
     }).catch((err) => {
       console.warn('Failed to reschedule notification:', err)
     })
@@ -310,6 +335,13 @@ export function ensureDefaultDailyTask(date: string): Task | null {
 // ---------------------------------------------------------------------------
 // Daily default task templates (local-only, pre-fills empty days)
 // ---------------------------------------------------------------------------
+
+export function getTemplateTaskTitles(date: string): string[] {
+  return getDb().getAllSync<{ title: string }>(
+    "SELECT title FROM tasks WHERE task_date = ? AND source = 'template'",
+    [date],
+  ).map((row) => row.title)
+}
 
 export function getDefaultTaskTemplates(): DefaultTaskTemplate[] {
   const db = getDb()
