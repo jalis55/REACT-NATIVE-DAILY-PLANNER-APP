@@ -69,3 +69,59 @@ hosted database.
 - Notification scheduling/cancellation needs real Android/iOS testing, including
   rapid edits, account changes, denied permissions, lock-screen delivery, and
   process termination. No device or simulator end-to-end run was performed.
+
+## Planning and offline audit — 9 December 2026
+
+The app uses Expo SDK 57, React Native, React Navigation, a task context,
+and Zustand stores. Daily plans are sets of dated, owner-scoped task rows
+rather than a separate plan entity. SQLite stores the local task mirror,
+soft deletions, queued writes, default definitions, friendships, and
+share requests. Supabase Auth, Postgres, and Realtime provide sign-in,
+cross-device sync, and in-app sharing.
+
+### Planning rules
+
+- Today and Calendar use the device's local calendar date. Calendar and
+  Reports remain available for history. Repository guards reject
+  creation, edits, completion, deletion, and moves involving a past
+  date. Bulk deletion preserves past and shared tasks.
+- SQLite schema 9 adds the local occurrence mapping. One default
+  definition produces one stable task ID per eligible date. A date is
+  eligible when it is today or later and is on or after the definition's
+  creation day. Opening the planner fills today's plan and the selected
+  future plan, even when manual tasks already exist. It does not
+  retroactively create tasks for days the planner missed.
+- Editing or deleting a default changes future materialization. Existing
+  occurrences, including date-specific edits and tombstones, are kept.
+  The upgrade links legacy generated rows when the original title and
+  time still match. Older rows that lost this identity are kept as-is.
+  Templates remain device-local. Materialized tasks use normal task sync.
+
+### Offline, conflicts, and sharing
+
+- The task row and its queued operation commit in one SQLite transaction.
+  Queued operations replay in order per task. Connectivity restoration,
+  app resume, and the foreground retry interval trigger synchronization.
+  Changes recorded when a plan was editable can upload after midnight.
+- Creates use the original task ID. An identical server record can
+  acknowledge a lost response without repeating the write. Updates and
+  deletes are conditional on the last known server revision, including
+  when a second device changes the row between read and write.
+- A divergent remote revision or a legacy queued edit with no recorded
+  base stays pending. Other tasks still sync. Review compares the current
+  device and server versions. **Save both** restores the server record
+  locally and queues the local details as a separate task, using today
+  when the original date has become read-only. It does not apply a
+  conflicting deletion to the server record.
+- A retryable auth-refresh error can fall back to the SDK-retained local
+  session. Signing out is blocked while writes remain pending, because
+  sign-out clears the local mirror.
+- Sharing requires a live connection and a synced task. Friends and
+  email lookup target existing app accounts. An accepted Inbox request
+  grants read-only access. The first and periodic full task reads
+  reconcile membership changes that do not modify the task's timestamp.
+  No external email delivery or hosted integration was added.
+
+No Supabase contract or dependency changes are needed for this update.
+The SQLite migration runs automatically. Existing Supabase task,
+collaboration, and friendship migrations remain prerequisites for sharing.

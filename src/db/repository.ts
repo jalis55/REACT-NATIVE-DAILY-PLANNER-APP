@@ -17,7 +17,7 @@ import {
 import type { TaskRow, DefaultTaskTemplate, TaskHistoryQuery, TaskHistorySummary } from '../db/types'
 import type { Task } from '../types'
 import { uuidv4 } from '../utils/uuid'
-import { todayKey } from '../utils/date'
+import { isDateKey, isPastDate, todayKey } from '../utils/date'
 import { scheduleTaskNotification, cancelTaskNotifications, rescheduleTaskNotification } from '../services/notificationService'
 
 export type NewTaskInput = {
@@ -82,7 +82,7 @@ export function getTasksForDate(taskDate: string): Task[] {
   // Own tasks AND tasks shared with me live in the local DB (Step 3.2 pull).
   // No owner filter — shared rows have another user's owner_id.
   const rows = getAllTasks(taskDate)
-  return rows.map(taskRowToTask)
+  return rows.filter((row) => !isDefaultTaskId(row.id)).map(taskRowToTask)
 }
 
 export function getTask(taskId: string): Task | null {
@@ -124,9 +124,14 @@ export function getReportSummary(filters: ReportFilters): TaskHistorySummary {
 }
 
 export function createTask(input: NewTaskInput): Task {
+  return insertTask(input, uuidv4())
+}
+
+function insertTask(input: NewTaskInput, id: string, finishWrite?: () => void): Task {
+  if (!isDateKey(input.taskDate)) throw new Error('Select a valid plan date.')
+  if (isPastDate(input.taskDate)) throw new Error('Past plans are read-only.')
   const ownerId = getOwnerId()
   const now = nowISO()
-  const id = uuidv4()
   const reminderOffset = input.reminderOffsetMinutes ?? 0
   const sound = input.sound === undefined ? true : input.sound
   const vibration = input.vibration === undefined ? true : input.vibration
@@ -150,16 +155,18 @@ export function createTask(input: NewTaskInput): Task {
     vibration: vibration ? 1 : 0,
     source: input.source ?? null,
   }
-  upsertTask(taskRow)
-
-  enqueueOp(id, 'create', {
-    id,
-    owner_id: ownerId,
-    title: input.title,
-    task_date: input.taskDate,
-    task_time: input.taskTime,
-    status: input.isCompleted ? 'completed' : 'pending',
-    updated_at: now,
+  getDb().withTransactionSync(() => {
+    upsertTask(taskRow)
+    enqueueOp(id, 'create', {
+      id,
+      owner_id: ownerId,
+      title: input.title,
+      task_date: input.taskDate,
+      task_time: input.taskTime,
+      status: input.isCompleted ? 'completed' : 'pending',
+      updated_at: now,
+    })
+    finishWrite?.()
   })
 
   // Schedule notification if task has a time
@@ -181,16 +188,28 @@ export function createTask(input: NewTaskInput): Task {
   return taskRowToTask(taskRow)
 }
 
-export function updateTask(taskId: string, patch: TaskUpdate): Task | null {
+export function updateTask(taskId: string, patch: TaskUpdate, original?: Pick<Task, 'title' | 'time'>): Task | null {
   const ownerId = getOwnerId()
   const existing = getTaskById(taskId)
   if (!existing) return null
-  // Read-only guard: never mutate (or enqueue writes for) a task I don't own.
-  // UI-only — RLS is the real enforcement at the server.
-  if (existing.owner_id !== ownerId) return null
+  if (existing.owner_id !== ownerId || isPastDate(existing.task_date) ||
+      (patch.taskDate !== undefined && (!isDateKey(patch.taskDate) || isPastDate(patch.taskDate)))) return null
+
+  // Keep fields the user left unchanged and reject a stale form when
+  // another update changed the same field while the sheet was open.
+  if (original) {
+    patch = { ...patch }
+    if (patch.title === original.title) delete patch.title
+    if (patch.taskTime === original.time) delete patch.taskTime
+    if ((patch.title !== undefined && existing.title !== original.title && existing.title !== patch.title) ||
+        (patch.taskTime !== undefined && existing.task_time !== original.time && existing.task_time !== patch.taskTime)) {
+      throw new Error('This task changed while you were editing. Reopen it to review the latest version.')
+    }
+    if (Object.keys(patch).length === 0) return taskRowToTask(existing)
+  }
 
   const now = nowISO()
-  
+
   // Determine notification settings
   const reminderOffset = patch.reminderOffsetMinutes !== undefined 
     ? patch.reminderOffsetMinutes 
@@ -210,7 +229,23 @@ export function updateTask(taskId: string, patch: TaskUpdate): Task | null {
     sound: sound ? 1 : 0,
     vibration: vibration ? 1 : 0,
   }
-   upsertTask(updatedRow)
+  getDb().withTransactionSync(() => {
+    upsertTask(updatedRow)
+    // Local default task never leaves this device — skip the sync queue.
+    if (!isDefaultTaskId(taskId)) {
+      enqueueOp(taskId, 'update', {
+        id: taskId,
+        owner_id: ownerId,
+        title: updatedRow.title,
+        task_date: updatedRow.task_date,
+        task_time: updatedRow.task_time,
+        status: updatedRow.status,
+        is_deleted: updatedRow.is_deleted,
+        updated_at: now,
+        base_updated_at: existing.updated_at,
+      })
+    }
+  })
 
   // Handle notification rescheduling
   const newTaskTime = patch.taskTime ?? existing.task_time
@@ -240,45 +275,51 @@ export function updateTask(taskId: string, patch: TaskUpdate): Task | null {
     db.runSync('UPDATE tasks SET notification_id = NULL WHERE id = ?', [taskId])
   }
 
-  // Local default task never leaves this device — skip the sync queue.
-  if (!isDefaultTaskId(taskId)) {
-    enqueueOp(taskId, 'update', {
-      id: taskId,
-      owner_id: ownerId,
-      title: updatedRow.title,
-      task_date: updatedRow.task_date,
-      task_time: updatedRow.task_time,
-      status: updatedRow.status,
-      is_deleted: updatedRow.is_deleted,
-      updated_at: now,
-    })
-  }
 
   return taskRowToTask(updatedRow)
 }
 
-export function deleteTask(taskId: string): void {
+export function deleteTask(taskId: string): boolean {
   const ownerId = getOwnerId()
   const existing = getTaskById(taskId)
-  // Read-only guard: only the owner may delete (RLS enforces this server-side).
-  if (!existing || existing.owner_id !== ownerId) return
+  if (!existing || existing.owner_id !== ownerId || isPastDate(existing.task_date)) return false
   const now = nowISO()
-   softDeleteTask(taskId, ownerId, now)
-
-  // Cancel any scheduled notifications
-  cancelTaskNotifications(taskId).catch((err) => {
-    console.warn('Failed to cancel notification on delete:', err)
+  getDb().withTransactionSync(() => {
+    softDeleteTask(taskId, ownerId, now)
+    if (!isDefaultTaskId(taskId)) {
+      enqueueOp(taskId, 'delete', {
+        id: taskId,
+        owner_id: ownerId,
+        is_deleted: 1,
+        updated_at: now,
+        base_updated_at: existing.updated_at,
+      })
+    }
   })
+  void cancelTaskNotifications(taskId).catch((err) => console.warn('Failed to cancel notification:', err))
+  return true
+}
 
-  // Local default task never leaves this device — skip the sync queue.
-  if (!isDefaultTaskId(taskId)) {
-    enqueueOp(taskId, 'delete', {
-      id: taskId,
-      owner_id: ownerId,
-      is_deleted: 1,
-      updated_at: now,
-    })
+/** Keep the local plan as a separate task and restore the synced record atomically. */
+export function keepTaskConflictCopy(local: TaskRow, remote: TaskRow | null): Task {
+  const ownerId = getOwnerId()
+  if (local.owner_id !== ownerId || (remote && remote.owner_id !== ownerId)) {
+    throw new Error('Account changed during review.')
   }
+  const copy = insertTask({
+    title: local.title,
+    taskTime: local.task_time,
+    taskDate: isPastDate(local.task_date) ? todayKey() : local.task_date,
+    isCompleted: local.status === 'completed',
+    reminderOffsetMinutes: local.reminder_offset_minutes,
+    sound: local.sound === 1,
+    vibration: local.vibration === 1,
+  }, uuidv4(), () => {
+    upsertTask(remote ?? { ...local, is_deleted: 1 })
+    clearQueueForTask(local.id)
+  })
+  void cancelTaskNotifications(local.id).catch((err) => console.warn('Failed to cancel notification:', err))
+  return copy
 }
 
 export function getPendingOpsCountLocal(): number {
@@ -302,45 +343,50 @@ export function clearQueueForTask(taskId: string): void {
   db.runSync('DELETE FROM sync_queue WHERE task_id = ?', [taskId])
 }
 
-export function getDefaultTaskId(date: string): string {
-  return `${DEFAULT_TASK_PREFIX}${date}`
+/** Stable UUID per template and local calendar day, including after a deletion. */
+export function recurrenceId(templateId: string, date: string): string {
+  const tail = Number.parseInt(templateId.slice(-8), 16)
+  const day = Number(date.replace(/-/g, ''))
+  return templateId.slice(0, -8) + ((tail ^ day) >>> 0).toString(16).padStart(8, '0')
 }
 
-// Default daily task: a local-only placeholder that appears for *today* when
-// the day has no real tasks. Never pushed to the server, so it can't trigger
-// share foreign-key errors or pollute remote state.
-export function ensureDefaultDailyTask(date: string): Task | null {
-  if (date !== todayKey()) return null
-  const id = getDefaultTaskId(date)
-  if (getRawTaskById(id) != null) return null
+export function ensureDailyTasks(date: string): void {
+  if (!isDateKey(date) || isPastDate(date)) return
+  const db = getDb()
   const ownerId = getOwnerId()
-  const now = nowISO()
-  const row: TaskRow = {
-    id,
-    owner_id: ownerId,
-    title: 'Plan your day',
-    task_date: date,
-    task_time: '',
-    status: 'pending',
-    is_deleted: 0,
-    is_shared: 0,
-    owner_name: null,
-    updated_at: now,
-    created_at: now,
+  for (const template of getDefaultTaskTemplates()) {
+    if (date < todayKey(new Date(template.created_at))) continue
+    const id = recurrenceId(template.id, date)
+    const occurrence = db.getFirstSync(
+      'SELECT task_id FROM default_task_occurrences WHERE occurrence_id = ?', [id],
+    )
+    if (occurrence) continue
+    if (getRawTaskById(id)) {
+      db.runSync('INSERT INTO default_task_occurrences VALUES (?, ?)', [id, id])
+      continue
+    }
+
+    // Adopt recognizable legacy instances (including tombstones). Their
+    // original template ID was never stored, so match each at most once.
+    const legacy = db.getFirstSync<{ id: string }>(
+      `SELECT id FROM tasks WHERE owner_id = ? AND task_date = ?
+       AND source = 'template' AND title = ? AND task_time = ?
+       AND NOT EXISTS (SELECT 1 FROM default_task_occurrences WHERE task_id = tasks.id)
+       ORDER BY rowid LIMIT 1`,
+      [ownerId, date, template.title, template.task_time],
+    )
+    if (legacy) {
+      db.runSync('INSERT INTO default_task_occurrences VALUES (?, ?)', [id, legacy.id])
+      continue
+    }
+    insertTask({
+      title: template.title, taskDate: date, taskTime: template.task_time,
+      isCompleted: false, source: 'template',
+    }, id, () => {
+      // Remember which task belongs to this date even if it is later moved.
+      db.runSync('INSERT INTO default_task_occurrences VALUES (?, ?)', [id, id])
+    })
   }
-  upsertTask(row)
-  return taskRowToTask(row)
-}
-
-// ---------------------------------------------------------------------------
-// Daily default task templates (local-only, pre-fills empty days)
-// ---------------------------------------------------------------------------
-
-export function getTemplateTaskTitles(date: string): string[] {
-  return getDb().getAllSync<{ title: string }>(
-    "SELECT title FROM tasks WHERE task_date = ? AND source = 'template'",
-    [date],
-  ).map((row) => row.title)
 }
 
 export function getDefaultTaskTemplates(): DefaultTaskTemplate[] {
@@ -378,70 +424,18 @@ export function updateDefaultTaskTemplate(id: string, title: string, taskTime: s
   )
 }
 
-/**
- * Clear all default-task related data for a fresh start:
- *  1. Tasks generated from templates (source = 'template') — soft-deleted and
- *     enqueued so the delete propagates to the server (a hard local DELETE
- *     would be restored by the next sync pull).
- *  2. The template definitions themselves.
- *  3. Local-only "Plan your day" placeholders + their sync-queue rows.
- */
 export function clearAllDefaults(): void {
-  const db = getDb()
-  const now = nowISO()
-
-  const templateRows = db.getAllSync<{ id: string; owner_id: string }>(
-    "SELECT id, owner_id FROM tasks WHERE source = 'template' AND is_deleted = 0",
-  )
-  for (const row of templateRows) {
-    softDeleteTask(row.id, row.owner_id, now)
-    enqueueOp(row.id, 'delete', {
-      id: row.id,
-      owner_id: row.owner_id,
-      is_deleted: 1,
-      updated_at: now,
-    })
-    void cancelTaskNotifications(row.id)
-  }
-
-  db.execSync(`
-    DELETE FROM default_task_templates;
-    DELETE FROM tasks WHERE id LIKE 'default:%';
-    DELETE FROM sync_queue WHERE task_id LIKE 'default:%';
-  `)
+  getDb().runSync('DELETE FROM default_task_templates')
 }
 
-/**
- * Full reset: delete EVERY task I own (synced, so server rows go too),
- * plus templates and placeholders. Shared read-only tasks are left alone —
- * they belong to other users. Used for a true fresh start.
- */
 export function resetAllTasks(): void {
-  const ownerId = getOwnerId()
   const db = getDb()
-  const now = nowISO()
-
   const myRows = db.getAllSync<{ id: string }>(
-    'SELECT id FROM tasks WHERE is_deleted = 0 AND owner_id = ?',
-    [ownerId],
+    'SELECT id FROM tasks WHERE is_deleted = 0 AND owner_id = ? AND task_date >= ?',
+    [getOwnerId(), todayKey()],
   )
-  for (const row of myRows) {
-    if (isDefaultTaskId(row.id)) continue
-    softDeleteTask(row.id, ownerId, now)
-    enqueueOp(row.id, 'delete', {
-      id: row.id,
-      owner_id: ownerId,
-      is_deleted: 1,
-      updated_at: now,
-    })
-    void cancelTaskNotifications(row.id)
-  }
-
-  db.execSync(`
-    DELETE FROM default_task_templates;
-    DELETE FROM tasks WHERE id LIKE 'default:%';
-    DELETE FROM sync_queue WHERE task_id LIKE 'default:%';
-  `)
+  for (const row of myRows) deleteTask(row.id)
+  clearAllDefaults()
 }
 
 /**
@@ -460,8 +454,8 @@ export function rescheduleAllTaskNotifications(): void {
        AND owner_id = ?
        AND task_time IS NOT NULL
        AND TRIM(task_time) <> ''
-       AND task_date IS NOT NULL`,
-    [ownerId],
+       AND task_date >= ?`,
+    [ownerId, todayKey()],
   )
 
   for (const row of rows) {

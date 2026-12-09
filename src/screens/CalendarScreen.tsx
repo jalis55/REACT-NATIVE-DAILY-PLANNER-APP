@@ -1,8 +1,9 @@
 import { useCallback, useMemo, useState } from 'react'
-import { useWindowDimensions, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { useWindowDimensions, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
-import { useFocusEffect } from '@react-navigation/native'
-import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs'
+import { useFocusEffect, useNavigation } from '@react-navigation/native'
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
+import SyncBanner from '../components/SyncBanner'
 import FAB from '../components/FAB'
 import AddTaskSheet from '../components/AddTaskSheet'
 import { useTasks } from '../store/TasksContext'
@@ -13,12 +14,9 @@ import {
   formatDayShort,
   formatMonthLabel,
   parseDateKey,
-  todayKey,
   weekdaysShort,
 } from '../utils/date'
-import type { RootTabParamList } from '../navigation/types'
-
-type Props = BottomTabScreenProps<RootTabParamList, 'Calendar'>
+import type { MainStackParamList } from '../navigation/types'
 
 type CalendarEvent = {
   id: string
@@ -112,11 +110,26 @@ function layoutEvents(events: CalendarEvent[], contentWidth: number): Positioned
   return layouted
 }
 
-export default function CalendarScreen(_props: Props) {
-  const { selectedDate, setSelectedDate, tasks, addTask, updateTask, toggleTask, deleteTask, refresh } = useTasks()
+export default function CalendarScreen() {
+  const { today, selectedDate, setSelectedDate, tasks, addTask, refresh } = useTasks()
   const { width: screenWidth } = useWindowDimensions()
   const [sheetOpen, setSheetOpen] = useState(false)
-  const [editingTask, setEditingTask] = useState<CalendarEvent | null>(null)
+  const editable = selectedDate >= today
+  const showAddSheet = editable && sheetOpen
+
+  const daySwipe = useMemo(() => PanResponder.create({
+    // Only claim a deliberate horizontal drag. Taps and vertical timeline
+    // scrolling stay with the task controls and ScrollView.
+    onMoveShouldSetPanResponderCapture: (_event, gesture) =>
+      !showAddSheet &&
+      gesture.numberActiveTouches === 1 &&
+      Math.abs(gesture.dx) > 18 &&
+      Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.8,
+    onPanResponderRelease: (_event, gesture) => {
+      if (Math.abs(gesture.dx) < 60 || Math.abs(gesture.dx) <= Math.abs(gesture.dy) * 1.8) return
+      setSelectedDate(addDays(selectedDate, gesture.dx < 0 ? 1 : -1))
+    },
+  }), [selectedDate, setSelectedDate, showAddSheet])
 
   useFocusEffect(
     useCallback(() => {
@@ -125,7 +138,8 @@ export default function CalendarScreen(_props: Props) {
     }, [refresh]),
   )
 
-  const today = todayKey()
+  const navigation = useNavigation<NativeStackNavigationProp<MainStackParamList>>()
+  const openDetail = (taskId: string) => navigation.navigate('TaskDetail', { taskId })
 
   const selectedDateObj = useMemo(() => parseDateKey(selectedDate), [selectedDate])
   const dayInfo = formatDayShort(selectedDate)
@@ -198,13 +212,14 @@ export default function CalendarScreen(_props: Props) {
   )
 
   return (
-    <View style={styles.screen}>
+    <View style={styles.screen} {...daySwipe.panHandlers}>
       <View style={styles.headerSection}>
         <Text style={styles.eyebrow}>YOUR SCHEDULE</Text>
         <Text style={styles.monthLabel}>{monthLabel}</Text>
         <Text style={styles.dayInfo}>
           {dayInfo} · {dayEventCount === 0 ? 'No plans' : `${dayEventCount} plan${dayEventCount === 1 ? '' : 's'}`}
         </Text>
+        {!editable && <Text style={styles.dayInfo}>Past plans are read-only.</Text>}
 
         <View style={styles.headerActions}>
           <Pressable
@@ -282,6 +297,7 @@ export default function CalendarScreen(_props: Props) {
         </View>
       </View>
 
+      <SyncBanner />
       <ScrollView
         style={styles.timelineScroll}
         contentContainerStyle={styles.timelineContent}
@@ -293,10 +309,10 @@ export default function CalendarScreen(_props: Props) {
             {untimedTasks.map((t) => (
               <Pressable
                 key={t.id}
-                onPress={() => toggleTask(t.id)}
+                onPress={() => openDetail(t.id)}
                 style={[styles.allDayCard, t.isCompleted && styles.allDayCardDone]}
                 accessibilityRole="button"
-                accessibilityLabel={`Toggle ${t.title}`}
+                accessibilityLabel={`Open ${t.title || 'task'} details`}
               >
                 <View style={styles.allDayContent}>
                   <Text
@@ -308,41 +324,6 @@ export default function CalendarScreen(_props: Props) {
                   <Text style={styles.allDayTime}>
                     {t.isCompleted ? 'Done' : 'All day'}
                   </Text>
-                </View>
-                <View style={styles.eventActions}>
-                  <Pressable
-                    onPress={() =>
-                      setEditingTask({
-                        id: t.id,
-                        title: t.title,
-                        time: '',
-                        completed: t.isCompleted,
-                        category: 'purple',
-                      })
-                    }
-                    style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Edit ${t.title}`}
-                  >
-                    <Ionicons name="pencil" size={14} color={colors.inkSoft} />
-                  </Pressable>
-                  <Pressable
-                    onPress={() =>
-                      Alert.alert('Delete task?', `Remove "${t.title}"?`, [
-                        { text: 'Cancel', style: 'cancel' },
-                        {
-                          text: 'Delete',
-                          style: 'destructive',
-                          onPress: () => deleteTask(t.id),
-                        },
-                      ])
-                    }
-                    style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Delete ${t.title}`}
-                  >
-                    <Ionicons name="trash-outline" size={14} color={colors.inkSoft} />
-                  </Pressable>
                 </View>
               </Pressable>
             ))}
@@ -365,7 +346,7 @@ export default function CalendarScreen(_props: Props) {
             return (
               <Pressable
                 key={e.id}
-                onPress={() => toggleTask(e.id)}
+                onPress={() => openDetail(e.id)}
                 style={[
                   styles.eventCard,
                   {
@@ -378,46 +359,18 @@ export default function CalendarScreen(_props: Props) {
                   },
                 ]}
                 accessibilityRole="button"
-                accessibilityLabel={`Toggle ${e.title}`}
+                accessibilityLabel={`Open ${e.title || 'task'} details`}
               >
                 <View style={styles.eventContent}>
                   <Text
                     style={[styles.eventTitle, e.completed && styles.eventTitleDone]}
+                    numberOfLines={1}
                   >
                     {e.title}
                   </Text>
-                  <Text style={styles.eventTime}>
-                    {formatTimeLabel(e.time)} · {e.completed ? 'Done' : 'Upcoming'}
+                  <Text style={styles.eventTime} numberOfLines={1}>
+                    {formatTimeLabel(e.time)} · {e.completed ? 'Done' : editable ? 'Pending' : 'Incomplete'}
                   </Text>
-                </View>
-                <View style={styles.eventActions}>
-                  <Pressable
-                    onPress={() => {
-                      setEditingTask(e)
-                    }}
-                    style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Edit ${e.title}`}
-                  >
-                    <Ionicons name="pencil" size={14} color={colors.inkSoft} />
-                  </Pressable>
-                  <Pressable
-                    onPress={() =>
-                      Alert.alert('Delete task?', `Remove "${e.title}"?`, [
-                        { text: 'Cancel', style: 'cancel' },
-                        {
-                          text: 'Delete',
-                          style: 'destructive',
-                          onPress: () => deleteTask(e.id),
-                        },
-                      ])
-                    }
-                    style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Delete ${e.title}`}
-                  >
-                    <Ionicons name="trash-outline" size={14} color={colors.inkSoft} />
-                  </Pressable>
                 </View>
               </Pressable>
             )
@@ -425,26 +378,17 @@ export default function CalendarScreen(_props: Props) {
         </View>
       </ScrollView>
 
-      <FAB onPress={() => setSheetOpen(true)} />
+      {editable && <FAB onPress={() => setSheetOpen(true)} />}
 
       <AddTaskSheet
-        visible={sheetOpen || !!editingTask}
-        mode={editingTask ? 'edit' : 'add'}
-        initialTitle={editingTask?.title ?? ''}
-        initialTime={editingTask?.time ?? ''}
+        visible={showAddSheet}
+        mode="add"
+        initialTitle=""
+        initialTime=""
         onSubmit={(title, time) => {
-          if (editingTask) {
-            updateTask(editingTask.id, { title, time })
-            setEditingTask(null)
-          } else {
-            addTask(title, time)
-          }
-          setSheetOpen(false)
+          if (addTask(title, time)) setSheetOpen(false)
         }}
-        onClose={() => {
-          setSheetOpen(false)
-          setEditingTask(null)
-        }}
+        onClose={() => setSheetOpen(false)}
       />
     </View>
   )
@@ -643,22 +587,6 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
-  eventActions: {
-    flexDirection: 'row',
-    gap: 4,
-    alignSelf: 'flex-end',
-  },
-  iconBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: radius.sm,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.app,
-    borderWidth: 1,
-    borderColor: colors.line,
-  },
-  iconBtnPressed: { opacity: 0.6 },
   eventTitle: {
     fontSize: 13,
     fontWeight: '700',

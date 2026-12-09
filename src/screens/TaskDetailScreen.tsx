@@ -1,11 +1,13 @@
 import { useCallback, useState } from 'react'
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { Ionicons } from '@expo/vector-icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import AddTaskSheet from '../components/AddTaskSheet'
 import * as repository from '../db/repository'
 import { useTaskRefreshStore } from '../store/taskRefreshStore'
+import { useTasks } from '../store/TasksContext'
 import { useAuthStore } from '../store/authStore'
 import { isReadOnly } from '../lib/isReadOnly'
 import type { Task } from '../types'
@@ -23,10 +25,10 @@ export default function TaskDetailScreen() {
   const refreshKey = useTaskRefreshStore((s) => s.key)
   const [loaded, setLoaded] = useState(false)
 
-  // Same gating as TaskCard: static ✅/⬜, no edit/delete/share controls,
-  // 🔒 badge with the owner's name. UI-only — RLS enforces at the DB layer.
+  const [editing, setEditing] = useState<Task | null>(null)
+  const { today, refresh } = useTasks()
   const meId = user?.id ?? ''
-  const readOnly = task ? isReadOnly(task, meId) : false
+  const readOnly = task ? (task.date < today || isReadOnly(task, meId)) : false
 
   useFocusEffect(
     useCallback(() => {
@@ -39,8 +41,43 @@ export default function TaskDetailScreen() {
 
   const isOwner = !!task && !!user && task.owner_id === user.id && !readOnly && !repository.isDefaultTaskId(task.id)
 
+  const saveTask = (patch: repository.TaskUpdate, original?: Task) => {
+    if (!task || !isOwner) return
+    try {
+      const updated = repository.updateTask(task.id, patch, original)
+      if (!updated) {
+        Alert.alert('Task is read-only or unavailable')
+        return
+      }
+      setEditing(null)
+      setTask(updated)
+      refresh()
+    } catch (error) {
+      Alert.alert('Could not save task', error instanceof Error ? error.message : 'Try again.')
+    }
+  }
+
+  const confirmDelete = () => {
+    if (!task || !isOwner) return
+    Alert.alert('Delete task?', `Remove “${task.title || 'Untitled task'}”?`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: () => {
+        try {
+          if (!repository.deleteTask(task.id)) {
+            Alert.alert('Task is read-only or unavailable')
+            return
+          }
+          refresh()
+          navigation.goBack()
+        } catch {
+          Alert.alert('Could not delete task', 'Try again.')
+        }
+      } },
+    ])
+  }
+
   const openShare = () => {
-    if (!task) return
+    if (!task || !isOwner) return
     navigation.navigate('SearchUsers', { taskId: task.id })
   }
 
@@ -60,7 +97,7 @@ export default function TaskDetailScreen() {
       </View>
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {!loaded ? null : !task ? (
+        {!loaded ? <ActivityIndicator color={colors.brandStrong} /> : !task ? (
           <View style={styles.missing}>
             <Text style={styles.missingText}>This task no longer exists.</Text>
           </View>
@@ -82,9 +119,6 @@ export default function TaskDetailScreen() {
               </View>
 
               <View style={styles.metaRow}>
-                <Text style={styles.staticGlyph}>
-                  {readOnly ? (task.isCompleted ? '✅' : '⬜') : ''}
-                </Text>
                 <Ionicons
                   name={task.isCompleted ? 'checkmark-circle' : 'ellipse-outline'}
                   size={16}
@@ -106,26 +140,52 @@ export default function TaskDetailScreen() {
             </View>
 
             {isOwner && (
-              <Pressable
-                style={({ pressed }) => [styles.shareBtn, pressed && styles.shareBtnPressed]}
-                onPress={openShare}
-                accessibilityRole="button"
-                accessibilityLabel="Share this task"
-              >
-                <Ionicons name="people-outline" size={18} color={colors.brandStrong} />
-                <Text style={styles.shareText}>Share with someone</Text>
-              </Pressable>
+              <View style={styles.actions}>
+                <DetailAction icon="checkmark-circle-outline"
+                  label={task.isCompleted ? 'Mark incomplete' : 'Complete task'}
+                  onPress={() => saveTask({ status: task.isCompleted ? 'pending' : 'completed' })}
+                />
+                <DetailAction icon="pencil-outline" label="Edit task" onPress={() => setEditing(task)} />
+                <DetailAction icon="people-outline" label="Share task" onPress={openShare} />
+                <DetailAction icon="trash-outline" label="Delete task" onPress={confirmDelete} danger />
+              </View>
             )}
 
-            {task.is_shared && (
+            {readOnly && (
               <Text style={styles.readOnlyNote}>
-                Shared tasks are read-only on this device.
+                {task.date < today ? 'Past plans are read-only.' : 'Shared tasks are read-only.'}
               </Text>
             )}
           </>
         )}
       </ScrollView>
+      <AddTaskSheet
+        visible={!!editing && isOwner}
+        mode="edit"
+        initialTitle={editing?.title ?? ''}
+        initialTime={editing?.time ?? ''}
+        onSubmit={(title, taskTime) => saveTask({ title: title.trim(), taskTime }, editing ?? undefined)}
+        onClose={() => setEditing(null)}
+      />
     </View>
+  )
+}
+
+function DetailAction({ icon, label, onPress, danger = false }: {
+  icon: keyof typeof Ionicons.glyphMap
+  label: string
+  onPress: () => void
+  danger?: boolean
+}) {
+  return (
+    <Pressable
+      style={({ pressed }) => [styles.actionButton, pressed && styles.actionPressed]}
+      onPress={onPress}
+      accessibilityRole="button"
+    >
+      <Ionicons name={icon} size={18} color={danger ? colors.danger : colors.brandStrong} />
+      <Text style={[styles.actionText, danger && styles.dangerText]}>{label}</Text>
+    </Pressable>
   )
 }
 
@@ -160,7 +220,6 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: 24, fontWeight: 800, letterSpacing: -0.4, color: colors.ink },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  staticGlyph: { fontSize: 14 },
   metaText: { fontSize: 14, fontWeight: 600, color: colors.ink },
   ownerBadge: {
     flexDirection: 'row',
@@ -173,7 +232,9 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.xs,
   },
   ownerBadgeText: { fontSize: 12, fontWeight: 700, color: colors.brandStrong },
-  shareBtn: {
+  actions: { gap: spacing.sm },
+  dangerText: { color: colors.danger },
+  actionButton: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -184,8 +245,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.line,
   },
-  shareBtnPressed: { opacity: 0.7 },
-  shareText: { fontSize: 15, fontWeight: 700, color: colors.brandStrong },
+  actionPressed: { opacity: 0.7 },
+  actionText: { fontSize: 15, fontWeight: 700, color: colors.brandStrong },
   readOnlyNote: { fontSize: 12, fontWeight: 600, color: colors.inkSoft, textAlign: 'center' },
   missing: {
     borderRadius: radius.lg,

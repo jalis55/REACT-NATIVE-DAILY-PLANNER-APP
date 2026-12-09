@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useFocusEffect, useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
+import SyncBanner from '../components/SyncBanner'
 import Header from '../components/Header'
 import DateBanner from '../components/DateBanner'
 import MomentumCard from '../components/MomentumCard'
@@ -15,16 +16,16 @@ import { useSyncStore } from '../store/syncStore'
 import { isReadOnly } from '../lib/isReadOnly'
 import { syncAll } from '../services/syncService'
 import { colors, radius, spacing } from '../theme'
-import { formatDateLabel, todayKey } from '../utils/date'
+import { formatDateLabel } from '../utils/date'
 import type { Task } from '../types'
 import type { MainStackParamList } from '../navigation/types'
 
 export default function TaskManagementScreen() {
-  const { selectedDate, tasks, addTask, updateTask, toggleTask, deleteTask, refresh } = useTasks()
+  const { today, selectedDate, tasks, addTask, updateTask, toggleTask, deleteTask, refresh } = useTasks()
   const { isSyncing } = useSyncStore()
   const meId = useAuthStore((s) => s.user?.id ?? '')
   const navigation = useNavigation<NativeStackNavigationProp<MainStackParamList>>()
-  const [sheetOpen, setSheetOpen] = useState(false)
+  const [draftDate, setDraftDate] = useState<string | null>(null)
   const [editing, setEditing] = useState<Task | null>(null)
   const [filter, setFilter] = useState<'all' | 'mine' | 'shared'>('all')
 
@@ -42,30 +43,26 @@ export default function TaskManagementScreen() {
   )
 
   const completed = tasks.filter((t) => t.isCompleted).length
-  const editable = selectedDate >= todayKey()
+  const editable = selectedDate >= today
 
   const openAdd = () => {
     setEditing(null)
-    setSheetOpen(true)
+    setDraftDate(selectedDate)
   }
 
   const openEdit = (task: Task) => {
     setEditing(task)
-    setSheetOpen(true)
+    setDraftDate(selectedDate)
   }
 
   const closeSheet = () => {
-    setSheetOpen(false)
+    setDraftDate(null)
     setEditing(null)
   }
 
   const submit = (title: string, time: string) => {
-    if (editing) {
-      updateTask(editing.id, { title, time })
-    } else {
-      addTask(title, time)
-    }
-    closeSheet()
+    const saved = editing ? updateTask(editing.id, { title, time }, editing) : addTask(title, time)
+    if (saved) closeSheet()
   }
 
   const onRefresh = useCallback(async () => {
@@ -79,6 +76,7 @@ export default function TaskManagementScreen() {
 
       <DateBanner label={formatDateLabel(selectedDate)} />
 
+      <SyncBanner />
       <ScrollView
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
@@ -88,8 +86,9 @@ export default function TaskManagementScreen() {
 
         <View style={styles.section}>
           <Text style={styles.h2}>
-            {selectedDate === todayKey() ? "Today's tasks" : formatDateLabel(selectedDate)}
+            {selectedDate === today ? "Today's tasks" : formatDateLabel(selectedDate)}
           </Text>
+          {!editable && <Text style={styles.emptyText}>Past plans are read-only.</Text>}
         </View>
 
         <FilterChips filter={filter} onChange={setFilter} />
@@ -99,7 +98,7 @@ export default function TaskManagementScreen() {
             <Text style={styles.emptyText}>
               {filter === 'shared'
                 ? 'No tasks shared with you for this day yet.'
-                : 'Nothing planned yet. Add your first task with the + button.'}
+                : editable ? 'Nothing planned yet. Add a task with the + button.' : 'No tasks were planned for this day.'}
             </Text>
           </View>
         ) : (
@@ -128,7 +127,7 @@ export default function TaskManagementScreen() {
       {editable && <FAB onPress={openAdd} />}
 
       <AddTaskSheet
-        visible={sheetOpen}
+        visible={editable && draftDate === selectedDate}
         mode={editing ? 'edit' : 'add'}
         initialTitle={editing?.title ?? ''}
         initialTime={editing?.time ?? ''}

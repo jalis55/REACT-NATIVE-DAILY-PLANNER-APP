@@ -1,3 +1,5 @@
+import { isPastDate } from '../utils/date'
+import { getTaskById } from '../db/database'
 import { supabase } from './supabase'
 
 export type ProfileSearchResult = {
@@ -11,8 +13,6 @@ export type SendRequestInput = {
   toUid: string
   toEmail: string
   taskId: string
-  taskTitle: string
-  taskDate: string | null
 }
 
 /**
@@ -149,13 +149,17 @@ export async function fetchSenderNames(fromUids: string[]): Promise<Record<strin
 }
 /** Insert a pending share request. RLS independently enforces sender + status. */
 export async function sendCollabRequest(input: SendRequestInput): Promise<void> {
+  const task = getTaskById(input.taskId)
+  if (!task || task.owner_id !== input.fromUid || isPastDate(task.task_date) || task.id.startsWith('default:')) {
+    throw new Error('This task is unavailable to share.')
+  }
   const { error } = await supabase.from('collab_requests').insert({
     from_uid: input.fromUid,
     to_uid: input.toUid,
     to_email: input.toEmail,
     task_id: input.taskId,
-    task_title: input.taskTitle,
-    task_date: input.taskDate,
+    task_title: task.title,
+    task_date: task.task_date,
     status: 'pending',
   })
   if (error) throw error

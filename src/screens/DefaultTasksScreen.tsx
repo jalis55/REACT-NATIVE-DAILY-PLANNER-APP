@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react'
 import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import { useFocusEffect } from '@react-navigation/native'
+import SyncBanner from '../components/SyncBanner'
 import Header from '../components/Header'
 import DateBanner from '../components/DateBanner'
 import FAB from '../components/FAB'
@@ -9,10 +10,12 @@ import AddTaskSheet from '../components/AddTaskSheet'
 import * as repository from '../db/repository'
 import type { DefaultTaskTemplate } from '../db/types'
 import { badgePalette, colors, radius, spacing } from '../theme'
+import { useTasks } from '../store/TasksContext'
 import { useTaskRefreshStore } from '../store/taskRefreshStore'
-import { formatDateLabel, splitTimeLabel, todayKey } from '../utils/date'
+import { formatDateLabel, splitTimeLabel } from '../utils/date'
 
 export default function DefaultTasksScreen() {
+  const { today } = useTasks()
   const [templates, setTemplates] = useState<DefaultTaskTemplate[]>([])
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editing, setEditing] = useState<DefaultTaskTemplate | null>(null)
@@ -43,21 +46,22 @@ export default function DefaultTasksScreen() {
   }
 
   const submit = (title: string, time: string) => {
-    if (editing) {
-      repository.updateDefaultTaskTemplate(editing.id, title, time)
-      setTemplates((prev) =>
-        prev.map((t) => (t.id === editing.id ? { ...t, title, task_time: time } : t)),
-      )
-    } else {
-      const created = repository.addDefaultTaskTemplate(title, time || '')
-      setTemplates((prev) => [...prev, created])
+    try {
+      if (editing) {
+        repository.updateDefaultTaskTemplate(editing.id, title.trim(), time)
+      } else {
+        repository.addDefaultTaskTemplate(title.trim(), time)
+      }
+      loadTemplates()
+      useTaskRefreshStore.getState().refresh()
+      closeSheet()
+    } catch {
+      Alert.alert('Could not save default', 'Try again.')
     }
-    useTaskRefreshStore.getState().refresh()
-    closeSheet()
   }
 
   const deleteTemplate = (id: string, title: string) => {
-    Alert.alert('Remove default?', `Remove "${title}" as a daily default task?`, [
+    Alert.alert('Remove default?', `Remove "${title}" as a daily default? Existing occurrences stay in your plans.`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Remove',
@@ -79,8 +83,9 @@ export default function DefaultTasksScreen() {
     <View style={styles.screen}>
       <Header />
 
-      <DateBanner label={formatDateLabel(todayKey())} />
+      <DateBanner label={formatDateLabel(today)} />
 
+      <SyncBanner />
       <ScrollView
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
@@ -88,6 +93,7 @@ export default function DefaultTasksScreen() {
       >
         <View style={styles.section}>
           <Text style={styles.h2}>Daily defaults</Text>
+          <Text style={styles.emptyText}>Defaults fill in when you open today or a future plan on this device. Changes apply to new occurrences.</Text>
         </View>
 
         {templates.length === 0 ? (
@@ -148,6 +154,7 @@ export default function DefaultTasksScreen() {
       <FAB onPress={openAdd} />
 
       <AddTaskSheet
+        kind="default"
         visible={sheetOpen}
         mode={editing ? 'edit' : 'add'}
         initialTitle={editing?.title ?? ''}

@@ -31,8 +31,12 @@ export function todayKey(d: Date = new Date()): string {
 }
 
 /** True when the "YYYY-MM-DD" key is before today (ISO strings compare safely). */
-export function isPastDate(key: string): boolean {
-  return Boolean(key) && key < todayKey()
+export function isPastDate(key: string, now = new Date()): boolean {
+  return Boolean(key) && key < todayKey(now)
+}
+
+export function isDateKey(key: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(key) && todayKey(parseDateKey(key)) === key
 }
 
 export function dateKey(year: number, monthIndex: number, day: number): string {

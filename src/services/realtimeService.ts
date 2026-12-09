@@ -170,7 +170,7 @@ function applyRemoteTask(
   noteEvent()
   if (payload.eventType === 'DELETE') {
     const old = payload.old
-    if (!old || !old.id) return
+    if (!old || !old.id || getAllQueuedOps().some((op) => op.taskId === old.id)) return
     try {
       // Row is gone server-side — remove it locally (never leave a soft husk).
       // Collaborators may not receive this event at all (the cascade removes

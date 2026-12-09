@@ -5,6 +5,10 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { Ionicons } from '@expo/vector-icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as repository from '../db/repository'
+import { useSyncStore } from '../store/syncStore'
+import { useTasks } from '../store/TasksContext'
+import { useTaskRefreshStore } from '../store/taskRefreshStore'
+import { isReadOnly } from '../lib/isReadOnly'
 import { useAuthStore } from '../store/authStore'
 import type { Task } from '../types'
 import type { MainStackParamList } from '../navigation/types'
@@ -29,10 +33,12 @@ function ShareRow({
   isSent,
   sending,
   onSend,
+  disabled,
 }: {
   profile: ProfileSearchResult
   isSent: boolean
   sending: boolean
+  disabled: boolean
   onSend: (p: ProfileSearchResult) => void
 }) {
   const initials = (profile.name ?? profile.email ?? '?').trim().slice(0, 2).toUpperCase()
@@ -52,7 +58,7 @@ function ShareRow({
       <Pressable
         style={[styles.sendBtn, isSent && styles.sendBtnDone]}
         onPress={() => onSend(profile)}
-        disabled={isSent || sending}
+        disabled={disabled || isSent || sending}
         accessibilityRole="button"
         accessibilityLabel={`Send request to ${profile.name ?? profile.email ?? 'user'}`}
       >
@@ -71,7 +77,14 @@ export default function SearchUsersScreen() {
   const insets = useSafeAreaInsets()
   const user = useAuthStore((s) => s.user)
 
-  const [task, setTask] = useState<Task | null>(null)
+  const { today } = useTasks()
+  const online = useSyncStore((s) => s.isOnline)
+  const refreshKey = useTaskRefreshStore((s) => s.key)
+  const task = useMemo<Task | null>(() => {
+    void refreshKey
+    return repository.getTask(taskId)
+  }, [taskId, refreshKey])
+  const canShare = !!task && task.date >= today && !isReadOnly(task, user?.id ?? '') && !repository.isDefaultTaskId(task.id)
   const [excluded, setExcluded] = useState<Set<string>>(new Set())
   const [sent, setSent] = useState<Set<string>>(new Set())
   const [email, setEmail] = useState('')
@@ -92,10 +105,8 @@ export default function SearchUsersScreen() {
   useEffect(() => {
     let cancelled = false
     async function init(): Promise<void> {
-      const localTask = repository.getTask(taskId)
-      const exclusions = await getTaskShareExclusions(taskId).catch(() => null)
+      const exclusions = online && canShare ? await getTaskShareExclusions(taskId).catch(() => null) : null
       if (cancelled) return
-      setTask(localTask)
       const mine = user?.id ?? ''
       if (exclusions) {
         setExcluded(new Set([...exclusions.collaboratorIds, ...exclusions.pendingRequestIds, mine]))
@@ -107,7 +118,7 @@ export default function SearchUsersScreen() {
     return () => {
       cancelled = true
     }
-  }, [taskId, user])
+  }, [taskId, user, online, canShare])
 
   useFocusEffect(
     useCallback(() => {
@@ -115,7 +126,7 @@ export default function SearchUsersScreen() {
     }, []),
   )
 
-  const canSearch = email.trim().length > 0 && !searching
+  const canSearch = online && canShare && email.trim().length > 0 && !searching
 
   const onSearch = async () => {
     if (!canSearch) return
@@ -138,7 +149,7 @@ export default function SearchUsersScreen() {
   }
 
   const onSend = async (profile: ProfileSearchResult) => {
-    if (!user || !task || sendingId) return
+    if (!user || !task || !canShare || !online || sendingId) return
     setSendingId(profile.id)
     setFlash(null)
     try {
@@ -151,10 +162,8 @@ export default function SearchUsersScreen() {
       await sendCollabRequest({
         fromUid: user.id,
         toUid: profile.id,
-        toEmail: profile.email ?? email.trim().toLowerCase(),
+        toEmail: profile.email ?? '',
         taskId: task.id,
-        taskTitle: task.title,
-        taskDate: task.date,
       })
       setSent((prev) => new Set(prev).add(profile.id))
       setFlash({ kind: 'info', text: `Request sent to ${profile.name ?? profile.email ?? 'user'}.` })
@@ -199,14 +208,20 @@ export default function SearchUsersScreen() {
             : 'Task not found — it may have been deleted.'}
         </Text>
 
+        <Text style={styles.context}>
+          {!canShare ? 'Only your current and future tasks can be shared.'
+            : !online ? 'Connect to the internet to send a share request.'
+            : 'Send an in-app request to a friend or find an account by email. They can view the task after accepting in Inbox.'}
+        </Text>
+
         {(() => {
           // Friends first — one tap, no email typing. Friends already on the
           // task (or with a pending request) are in `excluded`, so skip them.
-          const friendRows = task ? friends.filter((f) => !excluded.has(f.friend_uid)) : []
+          const friendRows = canShare ? friends.filter((f) => !excluded.has(f.friend_uid)) : []
           if (friendRows.length === 0) return null
           return (
             <>
-              <Text style={styles.sectionLabel}>FRIENDS — TAP TO SHARE</Text>
+              <Text style={styles.sectionLabel}>FRIENDS</Text>
               <View style={styles.list}>
                 {friendRows.map((f) => (
                   <ShareRow
@@ -214,6 +229,7 @@ export default function SearchUsersScreen() {
                     profile={{ id: f.friend_uid, name: f.friend_name, email: f.friend_email }}
                     isSent={sent.has(f.friend_uid)}
                     sending={sendingId === f.friend_uid}
+                    disabled={!online || !canShare || !!sendingId}
                     onSend={onSend}
                   />
                 ))}
@@ -228,7 +244,7 @@ export default function SearchUsersScreen() {
             placeholder="Find by email address"
             value={email}
             onChangeText={setEmail}
-            editable={!!task}
+            editable={online && canShare}
             keyboardType="email-address"
             autoCapitalize="none"
             autoCorrect={false}
@@ -256,12 +272,13 @@ export default function SearchUsersScreen() {
         )}
 
         <View style={styles.list}>
-          {results.map((profile) => (
+          {canShare && results.map((profile) => (
             <ShareRow
               key={profile.id}
               profile={profile}
               isSent={sent.has(profile.id)}
               sending={sendingId === profile.id}
+              disabled={!online || !canShare || !!sendingId}
               onSend={onSend}
             />
           ))}

@@ -1,6 +1,7 @@
-import type { Session, User } from '@supabase/supabase-js'
+import { isAuthRetryableFetchError, type Session, type User } from '@supabase/supabase-js'
 import { create } from 'zustand'
-import { supabase } from '../lib/supabase'
+import { getPendingOpsCount, getQueuedOps } from '../db/database'
+import { readOfflineSession, supabase } from '../lib/supabase'
 
 export type Profile = {
   id: string
@@ -66,6 +67,9 @@ export const useAuthStore = create<AuthState & AuthActions>()((set, get) => ({
   },
 
   signOut: async () => {
+    if (getPendingOpsCount() > 0) {
+      throw new Error('There are unsynced task changes on this device. Sync or review them before signing out.')
+    }
     try {
       const { error } = await supabase.auth.signOut()
       if (error) throw error
@@ -125,31 +129,33 @@ export const useAuthStore = create<AuthState & AuthActions>()((set, get) => ({
   },
 }))
 
-supabase.auth.onAuthStateChange(async (_event, session) => {
-  const user = session?.user ?? null
-  useAuthStore.setState({ session, user })
-  if (user) {
-    void useAuthStore.getState().fetchProfile()
-  } else {
-    useAuthStore.setState({ profile: null })
-  }
-})
-
-supabase.auth.getSession().then(({ data: { session }, error }) => {
-  if (error) console.warn('Auth: session restoration failed:', error)
-  if (useAuthStore.getState().session) {
-    useAuthStore.setState({ loading: false })
+function applySession(session: Session | null): void {
+  if (session && getPendingOpsCount() > 0 &&
+      getQueuedOps().some((op) => JSON.parse(op.payload).owner_id !== session.user.id)) {
+    useAuthStore.setState({
+      session: null, user: null, profile: null, loading: false,
+      error: 'Sign in with the account that has unsynced changes on this device.',
+    })
     return
   }
   const user = session?.user ?? null
-  useAuthStore.setState({
-    session,
-    user,
-    loading: false,
-  })
-  if (user) {
-    void useAuthStore.getState().fetchProfile()
+  useAuthStore.setState({ session, user, loading: false, ...(user ? {} : { profile: null }) })
+  if (user) void useAuthStore.getState().fetchProfile(user)
+}
+
+supabase.auth.onAuthStateChange((event, session) => {
+  // INITIAL_SESSION can be null after a retryable token refresh failure.
+  // Let the bootstrap below check the SDK's retained session in that case.
+  if (event !== 'INITIAL_SESSION') applySession(session)
+})
+
+void supabase.auth.getSession().then(async ({ data: { session }, error }) => {
+  if (!useAuthStore.getState().loading) return
+  if (error && isAuthRetryableFetchError(error)) {
+    session = await readOfflineSession()
+    if (!useAuthStore.getState().loading) return
   }
+  applySession(session)
 }).catch((error: unknown) => {
   useAuthStore.setState({ loading: false, error: toFriendly(error) })
 })

@@ -31,7 +31,7 @@ export default function TaskCard({
   const label = splitTimeLabel(task.time)
   const tone = badgePalette[index % badgePalette.length]
   // Mutating controls (edit/delete/share/toggle) require ownership AND a
-  // non-past date. RLS is the real enforcement; isReadOnly is UI-only.
+  // non-past date. The repository applies the same rule.
   const canMutate = editable && !readOnly
 
   return (
@@ -115,10 +115,8 @@ export default function TaskCard({
           style={[styles.check, task.isCompleted ? styles.checkOn : styles.checkOff]}
         >
           {task.isCompleted ? (
-            <Text style={styles.staticCheck}>✅</Text>
-          ) : (
-            <Text style={styles.staticCheck}>⬜</Text>
-          )}
+            <Ionicons name="checkmark" size={16} color={colors.surface} />
+          ) : null}
         </View>
       ) : (
         <Pressable
@@ -190,5 +188,4 @@ const styles = StyleSheet.create({
   },
   checkOn: { backgroundColor: colors.brand, borderColor: colors.brand },
   checkOff: { backgroundColor: colors.surface, borderColor: colors.line },
-  staticCheck: { fontSize: 14 },
 })

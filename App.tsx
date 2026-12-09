@@ -10,6 +10,7 @@ import { useAuthStore } from './src/store/authStore'
 import { useSyncStore } from './src/store/syncStore'
 import { useCollabStore } from './src/store/collabStore'
 import { useFriendsStore } from './src/store/friendsStore'
+import { isReadOnly } from './src/lib/isReadOnly'
 import { getDb } from './src/db/database'
 import * as syncQueue from './src/db/syncQueue'
 import { syncAll } from './src/services/syncService'
@@ -140,7 +141,9 @@ export default function App() {
     if (userId) return
     setAlarmTask(null)
     setReminderTask(null)
-    void clearLocalSession()
+    // A missing or expired session must never wipe unsent work. The same
+    // account can sign back in and resume the queue.
+    if (syncQueue.count() === 0) void clearLocalSession()
   }, [loading, userId])
 
   if (loading) {
@@ -171,7 +174,7 @@ export default function App() {
   const handleAlarmSnooze = (taskId: string, minutes: number) => {
     setAlarmTask(null)
     const task = getTask(taskId)
-    if (!task) return
+    if (!task || isReadOnly(task, userId ?? '')) return
     // Reschedule the alarm at an absolute time (now + snooze), firing a true
     // alarm rather than reusing the task's original clock time.
     const snoozeUntil = new Date(Date.now() + minutes * 60_000)
@@ -185,7 +188,7 @@ export default function App() {
 
   return (
     <SafeAreaProvider>
-      <TasksProvider>
+      <TasksProvider key={userId}>
         <StatusBar
           barStyle="dark-content"
           backgroundColor={Platform.OS === 'android' ? colors.surface : undefined}
@@ -216,27 +219,27 @@ function AppSync({ user }: { user: import('@supabase/supabase-js').User | null }
 
     let disposed = false
 
-    const setupNetInfo = async () => {
-      const initial = await NetInfo.fetch()
+    setPendingCount(syncQueue.count())
+    netInfoUnsub.current = NetInfo.addEventListener((state) => {
       if (disposed) return
-      setOnline(initial.isConnected ?? false)
-      netInfoUnsub.current = NetInfo.addEventListener((state) => {
-        setOnline(state.isConnected ?? false)
-        if (state.isConnected && user) {
-          void runSync()
-        }
-      })
-    }
-
-    void setupNetInfo().catch((err: unknown) => console.warn('Connectivity setup failed:', err))
+      const online = state.isConnected === true && state.isInternetReachable !== false
+      setOnline(online)
+      if (online && user) void runSync()
+    })
 
     if (user) {
       realtimeService.subscribe(user.id)
       realtimeSubscribed.current = true
       useCollabStore.getState().refreshPendingCount()
       useFriendsStore.getState().refreshPendingCount()
-      void runSync()
     }
+
+    let pushTimer: ReturnType<typeof setTimeout> | undefined
+    const removeQueueListener = useSyncStore.subscribe((state, previous) => {
+      if (!user || !state.isOnline || state.pendingOps <= previous.pendingOps) return
+      clearTimeout(pushTimer)
+      pushTimer = setTimeout(() => { void runSync() }, 400)
+    })
 
     // Sync safety net — fixes "changes only show up after a manual
     // pull-to-refresh":
@@ -265,6 +268,8 @@ function AppSync({ user }: { user: import('@supabase/supabase-js').User | null }
 
     return () => {
       disposed = true
+      clearTimeout(pushTimer)
+      removeQueueListener()
       appStateSub.remove()
       if (syncInterval) clearInterval(syncInterval)
       netInfoUnsub.current?.()

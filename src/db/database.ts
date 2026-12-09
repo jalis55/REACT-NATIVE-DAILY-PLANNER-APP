@@ -13,7 +13,7 @@ import type {
 } from './types'
 
 const DB_NAME = 'taskcollab.db'
-const SCHEMA_VERSION = 8
+const SCHEMA_VERSION = 9
 
 let db: SQLite.SQLiteDatabase | null = null
 
@@ -102,6 +102,11 @@ export function initDb(database: SQLite.SQLiteDatabase): void {
       task_time TEXT NOT NULL DEFAULT '',
       sort_order INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS default_task_occurrences (
+      occurrence_id TEXT PRIMARY KEY NOT NULL,
+      task_id TEXT NOT NULL UNIQUE
     );
 
     INSERT OR IGNORE INTO last_sync (key, value) VALUES ('last_sync_at', '1970-01-01T00:00:00.000Z');
@@ -224,6 +229,7 @@ export function wipeAllUserData(): void {
     DELETE FROM collab_requests;
     DELETE FROM friendships;
     DELETE FROM default_task_templates;
+    DELETE FROM default_task_occurrences;
     DELETE FROM last_sync;
     INSERT INTO last_sync (key, value) VALUES ('last_sync_at', '1970-01-01T00:00:00.000Z');
     INSERT INTO last_sync (key, value) VALUES ('schema_version', '${SCHEMA_VERSION}')
@@ -451,7 +457,7 @@ export function enqueueOp(taskId: string, op: SyncOp, payload: object): void {
 export function getQueuedOps(): SyncQueueRow[] {
   const db = getDb()
   return db.getAllSync<SyncQueueRow>(
-    'SELECT * FROM sync_queue ORDER BY created_at ASC, id ASC',
+    'SELECT * FROM sync_queue ORDER BY id ASC',
   )
 }
 

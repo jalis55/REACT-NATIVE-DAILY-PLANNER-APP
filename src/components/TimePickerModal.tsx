@@ -16,6 +16,7 @@ type Props = {
   visible: boolean
   value: string
   onChange: (value: string) => void
+  onClear: () => void
   onCancel: () => void
   onDone: () => void
 }
@@ -24,6 +25,7 @@ export default function TimePickerModal({
   visible,
   value,
   onChange,
+  onClear,
   onCancel,
   onDone,
 }: Props) {
@@ -76,6 +78,9 @@ export default function TimePickerModal({
           </View>
 
           <View style={styles.row}>
+            <Pressable style={[styles.btn, styles.btnGhost]} onPress={onClear}>
+              <Text style={styles.btnGhostText}>No time</Text>
+            </Pressable>
             <Pressable style={[styles.btn, styles.btnGhost]} onPress={onCancel}>
               <Text style={styles.btnGhostText}>Cancel</Text>
             </Pressable>

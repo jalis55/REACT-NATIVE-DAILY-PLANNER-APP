@@ -1,4 +1,4 @@
-import { enqueueOp, getQueuedOps, removeQueuedOps, getPendingOpsCount, clearAllQueueForTask } from '../db/database'
+import { enqueueOp, getQueuedOps, removeQueuedOps, getPendingOpsCount, clearAllQueueForTask, getDb } from '../db/database'
 import type { SyncOp, SyncQueueRow } from '../db/types'
 
 export type QueueEntry = {
@@ -9,15 +9,23 @@ export type QueueEntry = {
   createdAt: string
 }
 
+function toEntry(row: SyncQueueRow): QueueEntry {
+  return {
+    id: row.id,
+    taskId: row.task_id,
+    op: row.op,
+    payload: JSON.parse(row.payload) as Record<string, unknown>,
+    createdAt: row.created_at,
+  }
+}
+
 export function getAllQueuedOps(): QueueEntry[] {
-  const rows = getQueuedOps()
-  return rows.map((r) => ({
-    id: r.id,
-    taskId: r.task_id,
-    op: r.op,
-    payload: JSON.parse(r.payload) as Record<string, unknown>,
-    createdAt: r.created_at,
-  }))
+  return getQueuedOps().map(toEntry)
+}
+
+export function getQueuedOp(id: number): QueueEntry | null {
+  const row = getDb().getFirstSync<SyncQueueRow>('SELECT * FROM sync_queue WHERE id = ?', [id])
+  return row ? toEntry(row) : null
 }
 
 export function enqueue(taskId: string, op: SyncOp, payload: object): void {
@@ -49,26 +57,30 @@ export function groupByTaskId(ops: QueueEntry[]): Map<string, QueueEntry[]> {
   return map
 }
 
-export function latestOpPerTask(ops: QueueEntry[]): QueueEntry[] {
-  const grouped = groupByTaskId(ops)
-  const result: QueueEntry[] = []
-  for (const entries of grouped.values()) {
-    const createOp = entries.find((e) => e.op === 'create')
-    const latest = entries.reduce((max, curr) => (curr.id > max.id ? curr : max))
-    if (createOp) {
-      if (latest.op === 'delete') {
-        result.push(createOp, latest)
-      } else {
-        result.push({ ...latest, op: 'create', payload: { ...createOp.payload, ...latest.payload } })
-      }
-    } else {
-      result.push(latest)
-    }
-  }
-  return result
+/** Save the exact revision before IO so a lost response can be retried safely. */
+export function prepare(op: QueueEntry, revision: string): void {
+  getDb().runSync('UPDATE sync_queue SET payload = ? WHERE id = ?', [
+    JSON.stringify({ ...op.payload, sync_revision: revision }), op.id,
+  ])
 }
 
-// Legacy alias for direct SyncQueueRow access
-export function getAll(): SyncQueueRow[] {
-  return getQueuedOps()
+export function acknowledge(op: QueueEntry, revision: string): void {
+  const db = getDb()
+  db.withTransactionSync(() => {
+    const next = db.getFirstSync<SyncQueueRow>(
+      'SELECT * FROM sync_queue WHERE task_id = ? AND id > ? ORDER BY id LIMIT 1',
+      [op.taskId, op.id],
+    )
+    if (next) {
+      const payload = JSON.parse(next.payload) as Record<string, unknown>
+      if (payload.base_updated_at === undefined || payload.base_updated_at === op.payload.updated_at) {
+        db.runSync('UPDATE sync_queue SET payload = ? WHERE id = ?', [
+          JSON.stringify({ ...payload, base_updated_at: revision }), next.id,
+        ])
+      }
+    } else {
+      db.runSync('UPDATE tasks SET updated_at = ? WHERE id = ?', [revision, op.taskId])
+    }
+    remove([op.id])
+  })
 }

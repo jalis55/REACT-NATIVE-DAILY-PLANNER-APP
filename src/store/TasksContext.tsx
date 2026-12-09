@@ -7,21 +7,23 @@ import {
   useState,
   type ReactNode,
 } from 'react'
+import { Alert, AppState } from 'react-native'
 import type { Task } from '../types'
 import { useAuthStore } from '../store/authStore'
 import { useSyncStore } from '../store/syncStore'
 import { useTaskRefreshStore } from '../store/taskRefreshStore'
-import { todayKey } from '../utils/date'
+import { isPastDate, todayKey } from '../utils/date'
 import * as repository from '../db/repository'
 
 export type SortOption = 'Time' | 'Manual' | 'Created'
 
 type TasksContextValue = {
+  today: string
   selectedDate: string
   setSelectedDate: (key: string) => void
   tasks: Task[]
-  addTask: (title: string, time: string) => void
-  updateTask: (id: string, patch: Partial<Pick<Task, 'title' | 'time'>>) => void
+  addTask: (title: string, time: string) => boolean
+  updateTask: (id: string, patch: Partial<Pick<Task, 'title' | 'time'>>, original?: Task) => boolean
   toggleTask: (id: string) => void
   deleteTask: (id: string) => void
   reorder: (fromIndex: number, toIndex: number) => void
@@ -34,20 +36,37 @@ const TasksContext = createContext<TasksContextValue | null>(null)
 
 export function TasksProvider({ children }: { children: ReactNode }) {
   const { user } = useAuthStore()
+  const [today, setToday] = useState(todayKey)
   const [selectedDate, setSelectedDate] = useState<string>(() => todayKey())
   const [byDate, setByDate] = useState<Record<string, Task[]>>({})
   const [sortOption, setSortOption] = useState<SortOption>('Time')
 
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>
+    const checkDay = () => {
+      clearTimeout(timer)
+      const now = new Date()
+      const current = todayKey(now)
+      setToday(current)
+      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+      timer = setTimeout(checkDay, Math.min(60_000, midnight.getTime() - now.getTime()))
+    }
+    checkDay()
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') checkDay()
+    })
+    return () => {
+      clearTimeout(timer)
+      subscription.remove()
+    }
+  }, [])
+
   const refreshTrigger = useTaskRefreshStore((s) => s.key)
 
-   const tasks = useMemo(() => {
-     if (!user) return []
-     let raw = byDate[selectedDate] ?? []
-     // Today: keep the local default task only while the day has no real tasks.
-    if (selectedDate === todayKey() && raw.some((t) => !repository.isDefaultTaskId(t.id))) {
-        raw = raw.filter((t) => !repository.isDefaultTaskId(t.id))
-      }
-      if (sortOption === 'Time') {
+  const tasks = useMemo(() => {
+    if (!user) return []
+    const raw = byDate[selectedDate] ?? []
+    if (sortOption === 'Time') {
       return [...raw].sort((a, b) => {
         const ta = a.time || '99:99'
         const tb = b.time || '99:99'
@@ -68,58 +87,30 @@ export function TasksProvider({ children }: { children: ReactNode }) {
     return raw
   }, [byDate, selectedDate, user, sortOption])
 
-      const loadTasks = useCallback(
-        (date: string) => {
-          if (!user) return null
-          try {
-            let loaded = repository.getTasksForDate(date)
-
-            // Pre-fill from default templates — create tasks for any template
-            // that doesn't already exist for this date (deduplicated by title).
-            const templates = repository.getDefaultTaskTemplates()
-            if (templates.length > 0) {
-              const existingTitles = new Set([...loaded.map((t) => t.title), ...repository.getTemplateTaskTitles(date)])
-              for (const t of templates) {
-                if (!existingTitles.has(t.title)) {
-                  existingTitles.add(t.title)
-                  loaded.push(
-                    repository.createTask({
-                      title: t.title,
-                      taskDate: date,
-                      taskTime: t.task_time,
-                      isCompleted: false,
-                      source: 'template',
-                    }),
-                  )
-                }
-              }
-            }
-
-            // Today gets a local-only default task when it is still empty.
-            if (date === todayKey() && loaded.length === 0) {
-              const def = repository.ensureDefaultDailyTask(date)
-              if (def) loaded = [...loaded, def]
-            }
-            setByDate((prev) => ({ ...prev, [date]: loaded }))
-            return loaded
-          } catch (err) {
-            console.warn('Failed to load tasks for date:', date, err)
-            return null
-          }
-        },
-        [user],
-      )
+  const loadTasks = useCallback((date: string) => {
+    if (!user) return
+    try {
+      repository.ensureDailyTasks(today)
+      if (date !== today) repository.ensureDailyTasks(date)
+      const loaded = repository.getTasksForDate(date)
+      setByDate((prev) => ({ ...prev, [date]: loaded }))
+      useSyncStore.getState().setPendingCount(repository.getPendingOpsCountLocal())
+    } catch (err) {
+      console.warn('Failed to load tasks for date:', date, err)
+      Alert.alert('Could not load tasks', 'Refresh the planner to try again.')
+    }
+  }, [today, user])
 
   const refresh = useCallback(() => {
     loadTasks(selectedDate)
     useTaskRefreshStore.getState().refresh()
   }, [selectedDate, loadTasks])
 
-   useEffect(() => {
-     if (!user) return
-     // eslint-disable-next-line react-hooks/set-state-in-effect
-     void loadTasks(selectedDate)
-   }, [user, selectedDate, refreshTrigger]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!user) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    loadTasks(selectedDate)
+  }, [user, selectedDate, refreshTrigger, loadTasks])
 
   const mutate = useCallback(
     (fn: (list: Task[]) => Task[]) => {
@@ -135,9 +126,9 @@ export function TasksProvider({ children }: { children: ReactNode }) {
 
   const addTask = useCallback(
     (title: string, time: string) => {
-      if (!user) return
+      if (!user) return false
       const trimmed = title.trim()
-      if (!trimmed && !time) return
+      if (!trimmed && !time) return false
       try {
         const created = repository.createTask({
           title: trimmed,
@@ -147,28 +138,35 @@ export function TasksProvider({ children }: { children: ReactNode }) {
         })
         mutate((list) => [...list, created])
         useSyncStore.getState().setPendingCount(repository.getPendingOpsCountLocal())
+        return true
       } catch (err) {
         console.warn('Failed to add task:', err)
+        Alert.alert('Could not add task', isPastDate(selectedDate) ? 'Past plans are read-only.' : 'Your changes could not be saved. Try again.')
+        return false
       }
     },
     [selectedDate, user, mutate],
   )
 
   const updateTask = useCallback(
-    (id: string, patch: Partial<Pick<Task, 'title' | 'time'>>) => {
-      if (!user) return
+    (id: string, patch: Partial<Pick<Task, 'title' | 'time'>>, original?: Task) => {
+      if (!user) return false
       try {
         const updated = repository.updateTask(id, {
-          title: patch.title,
+          title: patch.title?.trim(),
           taskTime: patch.time,
-        })
+        }, original)
         if (updated) {
           useSyncStore.getState().setPendingCount(repository.getPendingOpsCountLocal())
           mutate((list) => list.map((t) => (t.id === id ? updated : t)))
+          return true
         }
+        Alert.alert('Task is read-only or unavailable')
       } catch (err) {
         console.warn('Failed to update task:', err)
+        Alert.alert('Could not save task', err instanceof Error ? err.message : 'Try again.')
       }
+      return false
     },
     [user, mutate],
   )
@@ -188,6 +186,7 @@ export function TasksProvider({ children }: { children: ReactNode }) {
         }
       } catch (err) {
         console.warn('Failed to toggle task:', err)
+        Alert.alert('Could not update task', 'Try again.')
       }
     },
     [user, mutate, tasks],
@@ -197,11 +196,12 @@ export function TasksProvider({ children }: { children: ReactNode }) {
     (id: string) => {
       if (!user) return
       try {
-        repository.deleteTask(id)
+        if (!repository.deleteTask(id)) return
         mutate((list) => list.filter((t) => t.id !== id))
         useSyncStore.getState().setPendingCount(repository.getPendingOpsCountLocal())
       } catch (err) {
         console.warn('Failed to delete task:', err)
+        Alert.alert('Could not delete task', 'Try again.')
       }
     },
     [user, mutate],
@@ -210,6 +210,7 @@ export function TasksProvider({ children }: { children: ReactNode }) {
   const reorder = useCallback(
     (fromIndex: number, toIndex: number) => {
       if (
+        isPastDate(selectedDate) ||
         fromIndex === toIndex ||
         fromIndex < 0 ||
         toIndex < 0 ||
@@ -228,6 +229,7 @@ export function TasksProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(
     () => ({
+      today,
       selectedDate,
       setSelectedDate,
       tasks,
@@ -240,7 +242,7 @@ export function TasksProvider({ children }: { children: ReactNode }) {
       sortOption,
       setSortOption,
     }),
-    [selectedDate, tasks, addTask, updateTask, toggleTask, deleteTask, reorder, refresh, sortOption, setSortOption],
+    [today, selectedDate, tasks, addTask, updateTask, toggleTask, deleteTask, reorder, refresh, sortOption, setSortOption],
   )
 
   return <TasksContext.Provider value={value}>{children}</TasksContext.Provider>

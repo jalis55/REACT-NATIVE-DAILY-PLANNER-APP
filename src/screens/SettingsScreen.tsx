@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import SyncBanner from '../components/SyncBanner'
+import { useCallback, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import {
   ActivityIndicator,
   Alert,
   Image,
   Linking,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,7 +17,8 @@ import { Ionicons } from '@expo/vector-icons'
 import { useFocusEffect, useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
 import { createAudioPlayer, type AudioPlayer } from 'expo-audio'
-import Header from '../components/Header'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import appConfig from '../../app.json'
 import { useAuthStore } from '../store/authStore'
 import { useSyncStore } from '../store/syncStore'
 import { clearAllDefaults, resetAllTasks, rescheduleAllTaskNotifications } from '../db/repository'
@@ -45,7 +48,41 @@ function clockTime(ts: number): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
+type SettingsRowProps = {
+  icon: ComponentProps<typeof Ionicons>['name']
+  title: string
+  subtitle?: string
+  value?: string
+  trailing?: ReactNode
+  danger?: boolean
+  onPress?: () => void
+}
+
+function SettingsRow({ icon, title, subtitle, value, trailing, danger, onPress }: SettingsRowProps) {
+  const content = (
+    <>
+      <View style={[styles.rowIcon, danger && styles.rowIconDanger]}>
+        <Ionicons name={icon} size={19} color={danger ? colors.danger : colors.brandStrong} />
+      </View>
+      <View style={styles.rowBody}>
+        <Text style={[styles.rowTitle, danger && styles.dangerText]}>{title}</Text>
+        {subtitle ? <Text style={styles.rowSub}>{subtitle}</Text> : null}
+      </View>
+      {value ? <Text style={styles.rowValue}>{value}</Text> : null}
+      {trailing}
+      {onPress ? <Ionicons name="chevron-forward" size={16} color={colors.muted} /> : null}
+    </>
+  )
+  return onPress ? (
+    <Pressable onPress={onPress} style={({ pressed }) => [styles.row, pressed && styles.pressed]} accessibilityRole="button">
+      {content}
+    </Pressable>
+  ) : <View style={styles.row}>{content}</View>
+}
+
 export default function SettingsScreen() {
+  const insets = useSafeAreaInsets()
+  const [soundPicker, setSoundPicker] = useState<'alarm' | 'notification' | null>(null)
   const profile = useAuthStore((s) => s.profile)
   const user = useAuthStore((s) => s.user)
   const signOut = useAuthStore((s) => s.signOut)
@@ -103,14 +140,11 @@ export default function SettingsScreen() {
     )
   }
 
-  // Stop any sound preview when leaving the screen.
-  useEffect(() => {
-    return () => {
-      previewRef.current?.pause()
-      previewRef.current?.remove()
-      previewRef.current = null
-    }
-  }, [])
+  useFocusEffect(useCallback(() => () => {
+    previewRef.current?.pause()
+    previewRef.current?.remove()
+    previewRef.current = null
+  }, []))
 
   const stopPreview = () => {
     previewRef.current?.pause()
@@ -185,8 +219,8 @@ export default function SettingsScreen() {
     setLoggingOut(true)
     try {
       await signOut()
-    } catch {
-      const message = useAuthStore.getState().error ?? 'Something went wrong. Please try again.'
+    } catch (error) {
+      const message = (error instanceof Error ? error.message : null) ?? useAuthStore.getState().error ?? 'Something went wrong. Please try again.'
       Alert.alert('Could not log out', message)
     } finally {
       setLoggingOut(false)
@@ -196,16 +230,20 @@ export default function SettingsScreen() {
   const confirmClearDefaults = () => {
     Alert.alert(
       'Clear all defaults?',
-      'Removes your default task templates, every task generated from them, and the "Plan your day" placeholders. Tasks you created manually are kept.',
+      'Removes your daily templates. Tasks already in your plans are kept.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Clear',
           style: 'destructive',
           onPress: () => {
-            clearAllDefaults()
-            refresh()
-            Alert.alert('Done', 'Defaults cleared.')
+            try {
+              clearAllDefaults()
+              refresh()
+              Alert.alert('Done', 'Defaults cleared.')
+            } catch {
+              Alert.alert('Could not clear defaults', 'Try again.')
+            }
           },
         },
       ],
@@ -214,26 +252,31 @@ export default function SettingsScreen() {
 
   const confirmResetAll = () => {
     Alert.alert(
-      'Delete ALL your tasks?',
-      'This permanently removes every task you created — on this device AND on the server. This cannot be undone. Tasks shared with you are not affected.',
+      'Delete current and future tasks?',
+      'Removes your tasks for today and future days, and clears daily templates. Past and shared tasks are kept.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Delete everything',
+          text: 'Continue',
           style: 'destructive',
           onPress: () => {
             Alert.alert(
               'Are you sure?',
-              'Last chance — all your tasks will be gone.',
+              'Delete your current and future plans?',
               [
                 { text: 'Cancel', style: 'cancel' },
                 {
-                  text: 'Yes, delete all',
+                  text: 'Delete plans',
                   style: 'destructive',
                   onPress: () => {
-                    resetAllTasks()
-                    refresh()
-                    Alert.alert('Done', 'All your tasks have been deleted.')
+                    try {
+                      resetAllTasks()
+                      refresh()
+                      Alert.alert('Done', 'Current and future plans were deleted.')
+                    } catch {
+                      refresh()
+                      Alert.alert('Could not finish deleting plans', 'Refresh the planner to see what remains.')
+                    }
                   },
                 },
               ],
@@ -244,373 +287,175 @@ export default function SettingsScreen() {
     )
   }
 
+  const closeSoundPicker = () => {
+    stopPreview()
+    setSoundPicker(null)
+  }
+  const soundName = (id: SoundId) => SOUND_OPTIONS.find((option) => option.id === id)?.label ?? 'System default'
+  const syncLabel = realtime === 'live' ? 'Connected' : realtime === 'connecting' ? 'Connecting' : 'Offline'
+
   return (
-    <View style={styles.screen}>
-      <Header />
+    <View style={[styles.screen, { paddingTop: insets.top }]}>
+      <View style={styles.header}>
+        <Text style={styles.pageTitle} accessibilityRole="header">Settings</Text>
+        <Text style={styles.pageSubtitle}>Make your planner feel like yours.</Text>
+      </View>
 
+      <SyncBanner />
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <View style={styles.section}>
-          <Text style={styles.eyebrow}>SETTINGS</Text>
-          <Text style={styles.h2}>Your account</Text>
-        </View>
-
-        <View style={styles.card}>
+        <View style={styles.profileCard}>
           {showAvatarImage ? (
-            <Image
-              source={{ uri: avatarUrl }}
-              style={styles.avatar}
-              onError={() => setAvatarFailed(true)}
-              accessibilityIgnoresInvertColors
-            />
+            <Image source={{ uri: avatarUrl }} style={styles.avatar} onError={() => setAvatarFailed(true)} accessibilityIgnoresInvertColors />
           ) : (
-            <View style={styles.avatar}>
-              <Text style={styles.avatarText}>{initialsOf(name, email)}</Text>
-            </View>
+            <View style={styles.avatar}><Text style={styles.avatarText}>{initialsOf(name, email)}</Text></View>
           )}
-
-          <View style={styles.cardBody}>
-            <Text style={styles.name} numberOfLines={1}>
-              {displayName}
-            </Text>
-            {name && email ? (
-              <Text style={styles.muted} numberOfLines={1}>
-                {email}
-              </Text>
-            ) : null}
+          <View style={styles.rowBody}>
+            <Text style={styles.profileLabel}>YOUR ACCOUNT</Text>
+            <Text style={styles.name} numberOfLines={1}>{displayName}</Text>
+            {name && email ? <Text style={styles.profileEmail} numberOfLines={1}>{email}</Text> : null}
           </View>
         </View>
 
         <View style={styles.section}>
-          <Text style={styles.eyebrow}>INSIGHTS</Text>
-          <Text style={styles.h2}>History</Text>
-        </View>
-
-        <View style={styles.group}>
-          <Pressable
-            style={({ pressed }) => [styles.row, pressed && styles.pressed]}
-            onPress={() => navigation.navigate('Reports')}
-            accessibilityRole="button"
-            accessibilityLabel="Open reports and task history"
-          >
-            <Ionicons name="stats-chart-outline" size={20} color={colors.brand} />
-            <View style={styles.rowBody}>
-              <Text style={styles.rowTitle}>Reports &amp; history</Text>
-              <Text style={styles.rowSub}>
-                Browse every task by date, status and owner.
-              </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.muted} />
-          </Pressable>
-        </View>
-
-        <View style={styles.group}>
-          <View style={styles.row}>
-            <Ionicons
-              name={
-                realtime === 'live'
-                  ? 'cloud-done-outline'
-                  : realtime === 'connecting'
-                    ? 'sync-outline'
-                    : 'cloud-offline-outline'
-              }
-              size={20}
-              color={
-                realtime === 'live'
-                  ? colors.success
-                  : realtime === 'connecting'
-                    ? colors.brand
-                    : colors.danger
-              }
+          <Text style={styles.sectionLabel} accessibilityRole="header">Account</Text>
+          <View style={styles.group}>
+            <SettingsRow icon="stats-chart-outline" title="Reports & history" subtitle="Look back on your progress" onPress={() => navigation.navigate('Reports')} />
+            <View style={styles.divider} />
+            <SettingsRow
+              icon={realtime === 'live' ? 'cloud-done-outline' : 'cloud-outline'}
+              title="Sync status"
+              subtitle={realtime === 'live'
+                ? lastEventAt ? `Last live update at ${clockTime(lastEventAt)}` : 'Your devices are connected'
+                : realtime === 'connecting' ? 'Connecting your devices…' : 'Changes will sync when connected'}
+              trailing={<View style={[styles.statusPill, realtime !== 'live' && styles.statusPillMuted]}><Text style={[styles.statusText, realtime !== 'live' && styles.statusTextMuted]}>{syncLabel}</Text></View>}
             />
-            <View style={styles.rowBody}>
-              <Text style={styles.rowTitle}>Live sync</Text>
-              <Text style={styles.rowSub}>
-                {realtime === 'live'
-                  ? 'Connected — changes from your other devices appear right away.'
-                  : realtime === 'connecting'
-                    ? 'Connecting to the sync service…'
-                    : 'Not connected right now — the app still checks for changes about once a minute while it is open.'}
-                {lastEventAt
-                  ? ` Last live update received at ${clockTime(lastEventAt)}.`
-                  : ' No live update received yet.'}
-              </Text>
-            </View>
           </View>
         </View>
-
-        <Pressable
-          style={({ pressed }) => [
-            styles.logout,
-            pressed && styles.pressed,
-            loggingOut && styles.pressed,
-            { opacity: loggingOut ? 0.7 : 1 },
-          ]}
-          onPress={confirmLogOut}
-          disabled={loggingOut}
-          accessibilityRole="button"
-          accessibilityState={{ disabled: loggingOut, busy: loggingOut }}
-          accessibilityLabel="Log out"
-        >
-          {loggingOut ? (
-            <>
-              <ActivityIndicator size="small" color={colors.danger} />
-              <Text style={styles.logoutText}>Logging out…</Text>
-            </>
-          ) : (
-            <>
-              <Ionicons name="log-out-outline" size={18} color={colors.danger} />
-              <Text style={styles.logoutText}>Log out</Text>
-            </>
-          )}
-        </Pressable>
 
         <View style={styles.section}>
-          <Text style={styles.eyebrow}>NOTIFICATIONS &amp; ALARMS</Text>
-          <Text style={styles.h2}>Alerts</Text>
-        </View>
-
-        <View style={styles.group}>
-          <View style={styles.row}>
-            <Ionicons name="alarm-outline" size={20} color={colors.brand} />
-            <View style={styles.rowBody}>
-              <Text style={styles.rowTitle}>Task alarms</Text>
-              <Text style={styles.rowSub}>
-                Ring at the exact task time. When off, tasks fall back to a quiet notification.
-              </Text>
-            </View>
-            <Switch
-              value={alarmsEnabled}
-              onValueChange={toggleAlarms}
-              trackColor={{ false: colors.line, true: colors.brand }}
-              accessibilityLabel="Enable task alarms"
-            />
+          <Text style={styles.sectionLabel} accessibilityRole="header">Notifications</Text>
+          <View style={styles.group}>
+            <SettingsRow icon="alarm-outline" title="Task alarms" subtitle="Ring when it’s time to start" trailing={
+              <Switch value={alarmsEnabled} onValueChange={toggleAlarms} trackColor={{ false: colors.line, true: colors.brandStrong }} accessibilityLabel="Enable task alarms" />
+            } />
+            <View style={styles.divider} />
+            <SettingsRow icon="notifications-outline" title="Task notifications" subtitle="Keep reminders in your notification tray" trailing={
+              <Switch value={notificationsEnabled} onValueChange={toggleNotifications} trackColor={{ false: colors.line, true: colors.brandStrong }} accessibilityLabel="Enable notifications" />
+            } />
+            <View style={styles.divider} />
+            <SettingsRow icon="musical-note-outline" title="Alarm sound" value={soundName(alarmSound)} onPress={() => setSoundPicker('alarm')} />
+            <View style={styles.divider} />
+            <SettingsRow icon="volume-medium-outline" title="Notification sound" value={soundName(notificationSound)} onPress={() => setSoundPicker('notification')} />
           </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.row}>
-            <Ionicons name="notifications-outline" size={20} color={colors.brand} />
-            <View style={styles.rowBody}>
-              <Text style={styles.rowTitle}>Notifications</Text>
-              <Text style={styles.rowSub}>
-                Show a notification banner for tasks. With both off, tasks stay completely silent.
-              </Text>
-            </View>
-            <Switch
-              value={notificationsEnabled}
-              onValueChange={toggleNotifications}
-              trackColor={{ false: colors.line, true: colors.brand }}
-              accessibilityLabel="Enable notifications"
-            />
-          </View>
-        </View>
-
-        <View style={styles.group}>
-          <View style={styles.row}>
-            <Ionicons
-              name={perm?.granted === false ? 'alert-circle-outline' : 'checkmark-circle-outline'}
-              size={20}
-              color={perm?.granted === false ? colors.danger : colors.success}
-            />
-            <View style={styles.rowBody}>
-              <Text style={styles.rowTitle}>Notification permission</Text>
-              <Text style={styles.rowSub}>
-                {perm == null
-                  ? 'Checking permission…'
-                  : perm.granted
-                    ? 'Allowed — alerts can appear while the screen is locked.'
-                    : 'Not allowed — nothing will appear while the screen is locked.'}
-              </Text>
-            </View>
+          <View style={styles.permissionNote}>
+            <Ionicons name={perm?.granted ? 'checkmark-circle-outline' : 'information-circle-outline'} size={16} color={perm?.granted === false ? colors.danger : colors.inkSoft} />
+            <Text style={styles.permissionText}>{perm == null ? 'Checking notification access…' : perm.granted ? 'Notifications are allowed on this device.' : 'Allow notifications to receive task alerts.'}</Text>
             {perm != null && !perm.granted ? (
-              <Pressable
-                style={({ pressed }) => [styles.permBtn, pressed && styles.pressed]}
-                onPress={perm.canAskAgain ? allowNotifications : openSystemSettings}
-                accessibilityRole="button"
-              >
-                <Text style={styles.permBtnText}>{perm.canAskAgain ? 'Allow' : 'Settings'}</Text>
+              <Pressable onPress={perm.canAskAgain ? allowNotifications : openSystemSettings} style={styles.permissionAction} accessibilityRole="button" accessibilityLabel={perm.canAskAgain ? 'Allow notifications' : 'Open notification settings'}>
+                <Text style={styles.permissionActionText}>{perm.canAskAgain ? 'Allow' : 'Settings'}</Text>
               </Pressable>
             ) : null}
           </View>
         </View>
 
-        <Text style={styles.groupLabel}>Alarm sound</Text>
-        <View style={styles.group}>
-          {SOUND_OPTIONS.map((option, index) => (
-            <Pressable
-              key={option.id}
-              style={({ pressed }) => [
-                styles.soundRow,
-                index > 0 && styles.soundRowBorder,
-                pressed && styles.pressed,
-              ]}
-              onPress={() => chooseAlarmSound(option.id)}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: alarmSound === option.id }}
-            >
-              <Text style={styles.soundRowText}>{option.label}</Text>
-              {alarmSound === option.id ? (
-                <Ionicons name="checkmark-circle" size={20} color={colors.brand} />
-              ) : null}
-            </Pressable>
-          ))}
+        <View style={styles.section}>
+          <Text style={styles.sectionLabel} accessibilityRole="header">Data</Text>
+          <View style={styles.group}>
+            <SettingsRow icon="refresh-outline" title="Clear default tasks" subtitle="Remove templates and the tasks they created" danger onPress={confirmClearDefaults} />
+            <View style={styles.divider} />
+            <SettingsRow icon="trash-outline" title="Delete current and future plans" subtitle="Past and shared tasks are kept" danger onPress={confirmResetAll} />
+          </View>
         </View>
-
-        <Text style={styles.groupLabel}>Notification sound</Text>
-        <View style={styles.group}>
-          {SOUND_OPTIONS.map((option, index) => (
-            <Pressable
-              key={option.id}
-              style={({ pressed }) => [
-                styles.soundRow,
-                index > 0 && styles.soundRowBorder,
-                pressed && styles.pressed,
-              ]}
-              onPress={() => chooseNotificationSound(option.id)}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: notificationSound === option.id }}
-            >
-              <Text style={styles.soundRowText}>{option.label}</Text>
-              {notificationSound === option.id ? (
-                <Ionicons name="checkmark-circle" size={20} color={colors.brand} />
-              ) : null}
-            </Pressable>
-          ))}
-        </View>
-
-        <Text style={styles.hint}>
-          Tap a sound to preview it. Changes apply to your tasks right away.
-        </Text>
 
         <View style={styles.section}>
-          <Text style={styles.eyebrow}>DANGER ZONE</Text>
+          <Text style={styles.sectionLabel} accessibilityRole="header">About</Text>
+          <View style={styles.group}>
+            <SettingsRow icon="leaf-outline" title="Daily Plan" subtitle="A little more focus, every day" value={`v${appConfig.expo.version}`} />
+          </View>
         </View>
 
-        <Pressable
-          style={({ pressed }) => [styles.dangerBtn, pressed && styles.pressed]}
-          onPress={confirmClearDefaults}
-          accessibilityRole="button"
-          accessibilityLabel="Clear all defaults"
-        >
-          <Ionicons name="trash-outline" size={18} color={colors.danger} />
-          <Text style={styles.dangerBtnText}>Clear all default tasks & templates</Text>
+        <Pressable style={({ pressed }) => [styles.logout, pressed && styles.pressed]} onPress={confirmLogOut} disabled={loggingOut} accessibilityRole="button" accessibilityState={{ disabled: loggingOut, busy: loggingOut }}>
+          {loggingOut ? <ActivityIndicator size="small" color={colors.danger} /> : <Ionicons name="log-out-outline" size={19} color={colors.danger} />}
+          <Text style={styles.logoutText}>{loggingOut ? 'Logging out…' : 'Log out'}</Text>
         </Pressable>
-
-        <Text style={styles.hint}>
-          Removes default templates, tasks generated from them, and &ldquo;Plan your day&rdquo; placeholders. Manually created tasks are kept.
-        </Text>
-
-        <Pressable
-          style={({ pressed }) => [styles.dangerBtn, pressed && styles.pressed]}
-          onPress={confirmResetAll}
-          accessibilityRole="button"
-          accessibilityLabel="Delete all tasks"
-        >
-          <Ionicons name="nuclear-outline" size={18} color={colors.danger} />
-          <Text style={styles.dangerBtnText}>Delete ALL your tasks (full reset)</Text>
-        </Pressable>
-
-        <Text style={styles.hint}>
-          Removes every task you created, everywhere — server included. Use this for a completely fresh start.
-        </Text>
-
-        <Text style={styles.hint}>
-          Signing out signs you out of your Supabase account on this device.
-        </Text>
       </ScrollView>
+
+      <Modal visible={soundPicker !== null} transparent animationType="slide" onRequestClose={closeSoundPicker}>
+        <View style={styles.modalContainer}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={closeSoundPicker} accessibilityRole="button" accessibilityLabel="Close sound selection" />
+          <View style={[styles.soundSheet, { paddingBottom: Math.max(insets.bottom, spacing.lg) }]} accessibilityViewIsModal>
+            <View style={styles.sheetHandle} />
+            <View style={styles.sheetHeader}>
+              <View style={styles.rowBody}>
+                <Text style={styles.sheetTitle} accessibilityRole="header">{soundPicker === 'alarm' ? 'Alarm sound' : 'Notification sound'}</Text>
+                <Text style={styles.rowSub}>Tap a sound to preview and select it.</Text>
+              </View>
+              <Pressable onPress={closeSoundPicker} style={styles.doneButton} accessibilityRole="button"><Text style={styles.doneText}>Done</Text></Pressable>
+            </View>
+            <ScrollView style={styles.soundOptions} showsVerticalScrollIndicator={false}>
+              {SOUND_OPTIONS.map((option) => {
+                const selected = (soundPicker === 'alarm' ? alarmSound : notificationSound) === option.id
+                return (
+                  <Pressable key={option.id} onPress={() => soundPicker === 'alarm' ? chooseAlarmSound(option.id) : chooseNotificationSound(option.id)} style={({ pressed }) => [styles.soundRow, selected && styles.soundRowSelected, pressed && styles.pressed]} accessibilityRole="radio" accessibilityState={{ checked: selected }} accessibilityLabel={option.label}>
+                    <Ionicons name={selected ? 'volume-high-outline' : 'musical-note-outline'} size={20} color={selected ? colors.brandStrong : colors.inkSoft} />
+                    <Text style={[styles.soundText, selected && styles.soundTextSelected]}>{option.label}</Text>
+                    {selected ? <Ionicons name="checkmark-circle" size={22} color={colors.brandStrong} /> : null}
+                  </Pressable>
+                )
+              })}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </View>
   )
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.app },
-  content: { padding: spacing.lg, paddingBottom: 60, gap: spacing.lg },
-  section: { gap: 6 },
-  eyebrow: { fontSize: 11, fontWeight: '700', letterSpacing: 1.6, color: colors.inkSoft },
-  h2: { fontSize: 24, fontWeight: '800', letterSpacing: -0.4, color: colors.ink },
-  card: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-    padding: spacing.lg,
-    borderRadius: radius.lg,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.line,
-  },
-  avatar: {
-    width: 48,
-    height: 48,
-    borderRadius: radius.md,
-    backgroundColor: colors.brandSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarText: { fontSize: 16, fontWeight: '800', color: colors.brandStrong },
-  cardBody: { flex: 1, minWidth: 0, gap: 2 },
-  name: { fontSize: 15, fontWeight: '800', color: colors.ink },
-  muted: { fontSize: 12, color: colors.inkSoft },
-  logout: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.sm,
-    height: 52,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.line,
-  },
-  pressed: { opacity: 0.6 },
-  logoutText: { fontSize: 14, fontWeight: '700', color: colors.danger },
-  group: {
-    borderRadius: radius.lg,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.line,
-    overflow: 'hidden',
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-    padding: spacing.lg,
-  },
-  rowBody: { flex: 1, minWidth: 0, gap: 2 },
-  rowTitle: { fontSize: 15, fontWeight: '700', color: colors.ink },
-  rowSub: { fontSize: 12, color: colors.inkSoft, lineHeight: 16 },
-  divider: { height: 1, backgroundColor: colors.line },
-  permBtn: {
-    marginLeft: spacing.sm,
-    paddingHorizontal: spacing.md,
-    height: 32,
-    borderRadius: radius.md,
-    backgroundColor: colors.brandSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  permBtnText: { fontSize: 13, fontWeight: '800', color: colors.brandStrong },
-  groupLabel: { fontSize: 13, fontWeight: '700', color: colors.ink },
-  soundRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 14,
-    paddingHorizontal: spacing.lg,
-  },
-  soundRowBorder: { borderTopWidth: 1, borderTopColor: colors.line },
-  soundRowText: { fontSize: 15, fontWeight: '600', color: colors.ink },
-  dangerBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.sm,
-    height: 52,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.line,
-  },
-  dangerBtnText: { fontSize: 14, fontWeight: '700', color: colors.danger },
-  hint: { fontSize: 12, color: colors.inkSoft, textAlign: 'center', lineHeight: 17 },
+  header: { paddingHorizontal: spacing.xl, paddingTop: spacing.lg, paddingBottom: spacing.xl, gap: 4 },
+  pageTitle: { fontSize: 30, fontWeight: '800', letterSpacing: -0.8, color: colors.ink },
+  pageSubtitle: { fontSize: 14, color: colors.inkSoft, lineHeight: 20 },
+  content: { paddingHorizontal: spacing.xl, paddingBottom: spacing.xxl, gap: spacing.xxl },
+  profileCard: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg, padding: spacing.xl, borderRadius: radius.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line },
+  avatar: { width: 54, height: 54, borderRadius: 27, backgroundColor: colors.brandSoft, alignItems: 'center', justifyContent: 'center' },
+  avatarText: { fontSize: 18, fontWeight: '700', color: colors.brandStrong },
+  profileLabel: { fontSize: 10, fontWeight: '700', letterSpacing: 1.3, color: colors.inkSoft },
+  name: { fontSize: 19, fontWeight: '700', color: colors.ink, marginTop: 2 },
+  profileEmail: { fontSize: 13, color: colors.inkSoft, marginTop: 3 },
+  section: { gap: spacing.sm },
+  sectionLabel: { fontSize: 13, fontWeight: '700', color: colors.inkSoft, paddingHorizontal: spacing.xs },
+  group: { borderRadius: radius.md, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line, overflow: 'hidden' },
+  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingVertical: 15, minHeight: 64 },
+  rowIcon: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brandSoft },
+  rowIconDanger: { backgroundColor: colors.dangerSoft },
+  rowBody: { flex: 1, minWidth: 0, gap: 3 },
+  rowTitle: { fontSize: 14, fontWeight: '600', color: colors.ink },
+  rowSub: { fontSize: 12, color: colors.inkSoft, lineHeight: 17 },
+  rowValue: { fontSize: 12, color: colors.inkSoft, flexShrink: 1, maxWidth: '34%', textAlign: 'right' },
+  divider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.line, marginLeft: 62 },
+  statusPill: { paddingHorizontal: 8, paddingVertical: 5, borderRadius: radius.pill, backgroundColor: colors.brandSoft },
+  statusText: { fontSize: 11, fontWeight: '600', color: '#166534' },
+  statusPillMuted: { backgroundColor: colors.app },
+  statusTextMuted: { color: colors.inkSoft },
+  permissionNote: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: spacing.xs, paddingTop: spacing.xs },
+  permissionText: { flex: 1, fontSize: 12, lineHeight: 17, color: colors.inkSoft },
+  permissionAction: { minHeight: 44, justifyContent: 'center', paddingHorizontal: spacing.sm },
+  permissionActionText: { fontSize: 13, fontWeight: '700', color: colors.brandStrong },
+  dangerText: { color: '#B91C1C' },
+  logout: { minHeight: 52, paddingVertical: spacing.md, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: spacing.sm, backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1, borderColor: colors.line },
+  logoutText: { fontSize: 14, fontWeight: '600', color: '#B91C1C' },
+  pressed: { opacity: 0.65 },
+  modalContainer: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(16,25,15,0.35)' },
+  soundSheet: { backgroundColor: colors.surface, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, paddingHorizontal: spacing.xl, maxHeight: '80%' },
+  sheetHandle: { alignSelf: 'center', width: 36, height: 4, borderRadius: 2, backgroundColor: colors.line, marginTop: spacing.md, marginBottom: spacing.xl },
+  sheetHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, marginBottom: spacing.lg },
+  sheetTitle: { fontSize: 21, fontWeight: '700', color: colors.ink },
+  doneButton: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center' },
+  doneText: { fontSize: 15, fontWeight: '700', color: colors.brandStrong },
+  soundOptions: { flexGrow: 0 },
+  soundRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 56, padding: spacing.lg, borderRadius: radius.md, marginBottom: spacing.xs },
+  soundRowSelected: { backgroundColor: colors.brandSoft },
+  soundText: { flex: 1, fontSize: 15, color: colors.ink },
+  soundTextSelected: { fontWeight: '600', color: '#166534' },
 })

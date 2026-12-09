@@ -16,6 +16,7 @@ import { formatTimeAmPm } from '../utils/date'
 
 type Props = {
   visible: boolean
+  kind?: 'task' | 'default'
   mode: 'add' | 'edit'
   initialTitle: string
   initialTime: string
@@ -25,6 +26,7 @@ type Props = {
 
 export default function AddTaskSheet({
   visible,
+  kind = 'task',
   mode,
   initialTitle,
   initialTime,
@@ -33,6 +35,7 @@ export default function AddTaskSheet({
 }: Props) {
   const [title, setTitle] = useState(initialTitle)
   const [time, setTime] = useState(initialTime)
+  const [pickedTime, setPickedTime] = useState(initialTime)
   const [pickerOpen, setPickerOpen] = useState(false)
 
   useEffect(() => {
@@ -44,6 +47,7 @@ export default function AddTaskSheet({
     }
   }, [visible, initialTitle, initialTime])
 
+  const taskLabel = kind === 'default' ? 'default task' : 'task'
   const canSubmit = title.trim().length > 0 || time.length > 0
 
   return (
@@ -55,7 +59,7 @@ export default function AddTaskSheet({
         >
           <Pressable style={styles.sheet} onPress={() => {}}>
             <View style={styles.handle} />
-            <Text style={styles.heading}>{mode === 'edit' ? 'Edit task' : 'Add a task'}</Text>
+            <Text style={styles.heading}>{mode === 'edit' ? `Edit ${taskLabel}` : `Add a ${taskLabel}`}</Text>
 
             <TextInput
               value={title}
@@ -67,7 +71,10 @@ export default function AddTaskSheet({
             />
 
             <View style={styles.row}>
-              <Pressable style={styles.timeBtn} onPress={() => setPickerOpen(true)}>
+              <Pressable style={styles.timeBtn} onPress={() => {
+                setPickedTime(time)
+                setPickerOpen(true)
+              }}>
                 <Ionicons name="time-outline" size={16} color={colors.inkSoft} />
                 <Text style={styles.timeBtnText}>
                   {time ? formatTimeAmPm(time) : 'Add time'}
@@ -80,7 +87,7 @@ export default function AddTaskSheet({
                 onPress={() => onSubmit(title, time)}
               >
                 <Text style={styles.submitText}>
-                  {mode === 'edit' ? 'Save' : 'Add task'}
+                  {mode === 'edit' ? 'Save' : kind === 'default' ? 'Add default' : 'Add task'}
                 </Text>
               </Pressable>
             </View>
@@ -89,11 +96,18 @@ export default function AddTaskSheet({
       </Pressable>
 
       <TimePickerModal
-        visible={pickerOpen}
-        value={time}
-        onChange={setTime}
+        visible={visible && pickerOpen}
+        value={pickedTime}
+        onChange={setPickedTime}
         onCancel={() => setPickerOpen(false)}
-        onDone={() => setPickerOpen(false)}
+        onDone={() => {
+          setTime(pickedTime)
+          setPickerOpen(false)
+        }}
+        onClear={() => {
+          setTime('')
+          setPickerOpen(false)
+        }}
       />
     </Modal>
   )
