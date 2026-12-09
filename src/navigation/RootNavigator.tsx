@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native'
 import { NavigationContainer } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import {
@@ -33,7 +33,7 @@ const TABS: Record<string, { label: string; icon: IconName; iconOutline: IconNam
   DefaultTasks: { label: 'Defaults', icon: 'star', iconOutline: 'star-outline' },
 }
 
-function TabBar({ state, navigation }: BottomTabBarProps) {
+function TabBar({ state, navigation, wide }: BottomTabBarProps & { wide: boolean }) {
   const insets = useSafeAreaInsets()
   // One social badge: shared-task requests + incoming friend requests.
   const collabPending = useCollabStore((s) => s.pendingCount)
@@ -41,16 +41,18 @@ function TabBar({ state, navigation }: BottomTabBarProps) {
   const pendingCount = collabPending + friendPending
 
   return (
-    <View style={[styles.bar, { paddingBottom: Math.max(insets.bottom, 8) }]}>
+    <View style={[styles.bar, wide && styles.sidebar, { paddingBottom: Math.max(insets.bottom, 8) }]}>
+      {wide && <Text style={styles.sidebarTitle}>Daily Plan</Text>}
       {state.routes.map((route, index) => {
         const focused = state.index === index
         const meta = TABS[route.name]
         return (
           <Pressable
             key={route.key}
-            style={styles.tab}
+            style={[styles.tab, wide && styles.sidebarTab, wide && focused && styles.sidebarTabOn]}
             onPress={() => navigation.navigate(route.name as never)}
-            accessibilityRole="button"
+            accessibilityRole="tab"
+            accessibilityLabel={meta.label}
             accessibilityState={focused ? { selected: true } : {}}
           >
             <View style={[styles.iconWrap, focused && styles.iconWrapOn]}>
@@ -67,7 +69,7 @@ function TabBar({ state, navigation }: BottomTabBarProps) {
                 </View>
               )}
             </View>
-            <Text style={[styles.label, focused && styles.labelOn]}>{meta.label}</Text>
+            <Text style={[styles.label, wide && styles.sidebarLabel, focused && styles.labelOn]}>{meta.label}</Text>
           </Pressable>
         )
       })}
@@ -79,10 +81,12 @@ const Tab = createBottomTabNavigator<RootTabParamList>()
 const Stack = createNativeStackNavigator<MainStackParamList>()
 
 function RootTabs() {
+  const { width } = useWindowDimensions()
+  const wide = Platform.OS === 'web' && width >= 900
   return (
     <Tab.Navigator
-      screenOptions={{ headerShown: false }}
-      tabBar={(props) => <TabBar {...props} />}
+      screenOptions={{ headerShown: false, tabBarPosition: wide ? 'left' : 'bottom' }}
+      tabBar={(props) => <TabBar {...props} wide={wide} />}
     >
       <Tab.Screen name="Today" component={TodayScreen} />
       <Tab.Screen name="Calendar" component={CalendarScreen} />
@@ -121,6 +125,19 @@ const styles = StyleSheet.create({
     paddingTop: 4,
     overflow: 'hidden',
   },
+  sidebar: {
+    flexDirection: 'column',
+    width: 220,
+    borderRadius: 0,
+    borderRightWidth: 1,
+    borderRightColor: colors.line,
+    padding: 14,
+    gap: 6,
+  },
+  sidebarTitle: { color: colors.ink, fontSize: 24, fontWeight: 800, margin: 14 },
+  sidebarTab: { flex: 0, flexDirection: 'row', minHeight: 46, borderRadius: 12, gap: 4 },
+  sidebarTabOn: { backgroundColor: colors.brandSoft },
+  sidebarLabel: { fontSize: 15 },
   tab: { flex: 1, alignItems: 'center', gap: 2 },
   iconWrap: {
     width: 56,

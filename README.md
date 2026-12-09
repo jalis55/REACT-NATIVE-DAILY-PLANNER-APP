@@ -1,6 +1,6 @@
 # Daily Planner
 
-Daily Planner is an Android and iOS app for planning today and upcoming days, tracking progress, and sharing tasks with friends. After signing in, you can work from your saved plans offline and sync changes when you reconnect.
+Daily Planner is an app for Android, iOS, and the web. Use it for planning today and upcoming days, tracking progress, and sharing tasks with friends. After signing in, you can work from your saved plans offline and sync changes when you reconnect.
 
 ## What you can do
 
@@ -32,6 +32,25 @@ npx expo run:ios
 ```
 
 After installing the development client, start Metro with `npx expo start --dev-client`. The repository also includes [EAS build profiles](eas.json) for development, preview, and production. Set the Supabase values in the profile you use if you build against your own project.
+
+## Run in a browser
+
+Follow the Supabase setup above, then start the web development server.
+
+```sh
+npm run web
+```
+
+To build and preview the production web app, run:
+
+```sh
+npm run web:build
+npm run web:serve
+```
+
+The preview listens on `http://127.0.0.1:8080`. Set `PORT` to use another local port. The production build is written to `web-build/` and includes a service worker that caches the app shell after the first successful load. Sign in online before using the planner offline.
+
+To host the build, serve `web-build/` at the root of an HTTPS origin with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`. Serve SQLite's WASM file as `application/wasm`. Use one planner tab per browser origin so SQLite can hold its local storage handles. Browser support depends on cross-origin isolation and access to origin-private storage. Task alarms and reminders are available in the mobile app. [Expo SQLite web setup](https://docs.expo.dev/versions/v57.0.0/sdk/sqlite/#web-setup)
 
 ## Offline sync and sharing
 

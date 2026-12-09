@@ -71,7 +71,7 @@ export default function AddTaskSheet({
             />
 
             <View style={styles.row}>
-              <Pressable style={styles.timeBtn} onPress={() => {
+              <Pressable style={styles.timeBtn} accessibilityRole="button" onPress={() => {
                 setPickedTime(time)
                 setPickerOpen(true)
               }}>
@@ -83,6 +83,7 @@ export default function AddTaskSheet({
 
               <Pressable
                 style={[styles.submitBtn, !canSubmit && styles.submitDisabled]}
+                accessibilityRole="button"
                 disabled={!canSubmit}
                 onPress={() => onSubmit(title, time)}
               >

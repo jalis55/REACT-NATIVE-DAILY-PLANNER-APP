@@ -1,3 +1,4 @@
+import { Alert } from '../utils/alert'
 import {
   createContext,
   useCallback,
@@ -7,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { Alert, AppState } from 'react-native'
+import { AppState } from 'react-native'
 import type { Task } from '../types'
 import { useAuthStore } from '../store/authStore'
 import { useSyncStore } from '../store/syncStore'

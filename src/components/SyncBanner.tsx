@@ -1,5 +1,6 @@
+import { Alert } from '../utils/alert'
 import { useEffect, useState } from 'react'
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native'
+import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { useSyncStore } from '../store/syncStore'
 import { colors, spacing } from '../theme'
 import { inspectTaskConflict, resolveTaskConflict } from '../services/syncService'

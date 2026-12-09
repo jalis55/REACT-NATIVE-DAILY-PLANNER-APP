@@ -143,6 +143,9 @@ export default function LoginScreen() {
 const styles = StyleSheet.create({
   form: {
     flexGrow: 1,
+    width: '100%',
+    maxWidth: 480,
+    alignSelf: 'center',
     justifyContent: 'center',
     gap: spacing.xl,
     padding: spacing.xl,

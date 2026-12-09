@@ -113,6 +113,7 @@ function layoutEvents(events: CalendarEvent[], contentWidth: number): Positioned
 export default function CalendarScreen() {
   const { today, selectedDate, setSelectedDate, tasks, addTask, refresh } = useTasks()
   const { width: screenWidth } = useWindowDimensions()
+  const [calendarWidth, setCalendarWidth] = useState(0)
   const [sheetOpen, setSheetOpen] = useState(false)
   const editable = selectedDate >= today
   const showAddSheet = editable && sheetOpen
@@ -205,14 +206,14 @@ export default function CalendarScreen() {
    }, [])
 
   const timelineHeight = timeLabels.length * HOUR_HEIGHT
-  const contentWidth = screenWidth - TIME_COLUMN_WIDTH - spacing.lg * 2
+  const contentWidth = Math.max(1, (calendarWidth || screenWidth) - TIME_COLUMN_WIDTH - spacing.lg * 2)
   const positionedEvents = useMemo(
     () => layoutEvents(dayEvents, contentWidth),
     [dayEvents, contentWidth],
   )
 
   return (
-    <View style={styles.screen} {...daySwipe.panHandlers}>
+    <View style={styles.screen} onLayout={(event) => setCalendarWidth(event.nativeEvent.layout.width)} {...daySwipe.panHandlers}>
       <View style={styles.headerSection}>
         <Text style={styles.eyebrow}>YOUR SCHEDULE</Text>
         <Text style={styles.monthLabel}>{monthLabel}</Text>
@@ -268,7 +269,6 @@ export default function CalendarScreen() {
               <Pressable
                 key={key}
                 onPress={() => pickDate(date)}
-                disabled={isPast}
                 style={[
                   styles.dateCell,
                   isSelected && styles.dateSelected,

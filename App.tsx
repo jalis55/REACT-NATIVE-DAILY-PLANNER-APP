@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, AppState, Platform, StatusBar, StyleSheet, View } from 'react-native'
+import { ActivityIndicator, AppState, Platform, StatusBar, StyleSheet, Text, View } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { NavigationContainer } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
@@ -11,7 +11,7 @@ import { useSyncStore } from './src/store/syncStore'
 import { useCollabStore } from './src/store/collabStore'
 import { useFriendsStore } from './src/store/friendsStore'
 import { isReadOnly } from './src/lib/isReadOnly'
-import { getDb } from './src/db/database'
+import { getDb, prepareBrowserDatabase } from './src/db/database'
 import * as syncQueue from './src/db/syncQueue'
 import { syncAll } from './src/services/syncService'
 import * as realtimeService from './src/services/realtimeService'
@@ -48,7 +48,42 @@ function AuthStackScreen() {
   )
 }
 
-export default function App() {
+export default function RootApp() {
+  if (Platform.OS === 'web' && (!globalThis.crossOriginIsolated || !globalThis.navigator?.storage?.getDirectory)) {
+    return (
+      <View style={styles.splash}>
+        <Text accessibilityRole="header" style={styles.browserTitle}>Daily Planner needs browser storage</Text>
+        <Text style={styles.browserMessage}>Open the app in a supported browser from its secure address. A local preview must send the cross-origin isolation headers.</Text>
+      </View>
+    )
+  }
+  return Platform.OS === 'web' ? <BrowserStorageGate /> : <App />
+}
+
+function BrowserStorageGate() {
+  const [status, setStatus] = useState<'opening' | 'ready' | 'unavailable'>('opening')
+  useEffect(() => {
+    let mounted = true
+    void prepareBrowserDatabase().then(
+      () => { if (mounted) setStatus('ready') },
+      (error: unknown) => {
+        console.error('Could not initialize browser storage:', error)
+        if (mounted) setStatus('unavailable')
+      },
+    )
+    return () => { mounted = false }
+  }, [])
+  if (status === 'ready') return <App />
+  if (status === 'opening') return <Splash />
+  return (
+    <View style={styles.splash}>
+      <Text accessibilityRole="header" style={styles.browserTitle}>Browser storage could not open</Text>
+      <Text style={styles.browserMessage}>Close other Daily Planner tabs on this address, then reload.</Text>
+    </View>
+  )
+}
+
+function App() {
   const { session, loading, user } = useAuthStore()
   const userId = user?.id ?? null
   const [alarmTask, setAlarmTask] = useState<import('./src/services/notificationService').TaskNotificationContent | null>(null)
@@ -60,7 +95,7 @@ export default function App() {
   useEffect(() => {
     // Nothing to listen for (and no reason to ask for the notification
     // permission) while nobody is signed in. Signing in re-runs this effect.
-    if (!userId) return
+    if (!userId || Platform.OS === 'web') return
 
     // Only surface notifications for a signed-in account. A tap can be
     // delivered while the login screen is showing (stale response from a
@@ -321,6 +356,8 @@ async function runSync(options: { silent?: boolean } = {}): Promise<void> {
 }
 
 const styles = StyleSheet.create({
+  browserTitle: { fontSize: 24, fontWeight: 800, color: colors.ink, marginBottom: 12 },
+  browserMessage: { fontSize: 16, color: colors.ink, maxWidth: 400, textAlign: 'center', paddingHorizontal: 16 },
   splash: {
     flex: 1,
     alignItems: 'center',

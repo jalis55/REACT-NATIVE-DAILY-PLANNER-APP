@@ -16,15 +16,28 @@ const DB_NAME = 'taskcollab.db'
 const SCHEMA_VERSION = 9
 
 let db: SQLite.SQLiteDatabase | null = null
+let opening: Promise<void> | null = null
+
+/** The web worker loads SQLite WASM asynchronously on first use. */
+export function prepareBrowserDatabase(): Promise<void> {
+  if (db) return Promise.resolve()
+  opening ??= SQLite.openDatabaseAsync(DB_NAME).then((database) => {
+    database.execSync('PRAGMA foreign_keys = ON;')
+    initDb(database)
+    db = database
+  })
+  return opening
+}
 
 export function getDb(): SQLite.SQLiteDatabase {
   if (!db) {
-    db = SQLite.openDatabaseSync(DB_NAME)
-    db.execSync(`
+    const database = SQLite.openDatabaseSync(DB_NAME)
+    database.execSync(`
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
     `)
-    initDb(db)
+    initDb(database)
+    db = database
   }
   return db
 }

@@ -1,6 +1,7 @@
 import { isAuthRetryableFetchError, type Session, type User } from '@supabase/supabase-js'
 import { create } from 'zustand'
-import { getPendingOpsCount, getQueuedOps } from '../db/database'
+import { Platform } from 'react-native'
+import { getPendingOpsCount, getQueuedOps, prepareBrowserDatabase } from '../db/database'
 import { readOfflineSession, supabase } from '../lib/supabase'
 
 export type Profile = {
@@ -129,7 +130,19 @@ export const useAuthStore = create<AuthState & AuthActions>()((set, get) => ({
   },
 }))
 
-function applySession(session: Session | null): void {
+let sessionVersion = 0
+
+async function applySession(session: Session | null): Promise<void> {
+  const version = ++sessionVersion
+  if (session && Platform.OS === 'web') {
+    try {
+      await prepareBrowserDatabase()
+    } catch (error) {
+      if (version === sessionVersion) useAuthStore.setState({ loading: false, error: toFriendly(error) })
+      return
+    }
+    if (version !== sessionVersion) return
+  }
   if (session && getPendingOpsCount() > 0 &&
       getQueuedOps().some((op) => JSON.parse(op.payload).owner_id !== session.user.id)) {
     useAuthStore.setState({
@@ -146,7 +159,7 @@ function applySession(session: Session | null): void {
 supabase.auth.onAuthStateChange((event, session) => {
   // INITIAL_SESSION can be null after a retryable token refresh failure.
   // Let the bootstrap below check the SDK's retained session in that case.
-  if (event !== 'INITIAL_SESSION') applySession(session)
+  if (event !== 'INITIAL_SESSION') void applySession(session)
 })
 
 void supabase.auth.getSession().then(async ({ data: { session }, error }) => {
@@ -155,7 +168,7 @@ void supabase.auth.getSession().then(async ({ data: { session }, error }) => {
     session = await readOfflineSession()
     if (!useAuthStore.getState().loading) return
   }
-  applySession(session)
+  await applySession(session)
 }).catch((error: unknown) => {
   useAuthStore.setState({ loading: false, error: toFriendly(error) })
 })

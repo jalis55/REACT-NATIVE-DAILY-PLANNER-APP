@@ -1,8 +1,9 @@
+import { Alert } from '../utils/alert'
 import SyncBanner from '../components/SyncBanner'
 import { useCallback, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import {
   ActivityIndicator,
-  Alert,
+  Platform,
   Image,
   Linking,
   Modal,
@@ -332,36 +333,43 @@ export default function SettingsScreen() {
           </View>
         </View>
 
-        <View style={styles.section}>
-          <Text style={styles.sectionLabel} accessibilityRole="header">Notifications</Text>
-          <View style={styles.group}>
-            <SettingsRow icon="alarm-outline" title="Task alarms" subtitle="Ring when it’s time to start" trailing={
-              <Switch value={alarmsEnabled} onValueChange={toggleAlarms} trackColor={{ false: colors.line, true: colors.brandStrong }} accessibilityLabel="Enable task alarms" />
-            } />
-            <View style={styles.divider} />
-            <SettingsRow icon="notifications-outline" title="Task notifications" subtitle="Keep reminders in your notification tray" trailing={
-              <Switch value={notificationsEnabled} onValueChange={toggleNotifications} trackColor={{ false: colors.line, true: colors.brandStrong }} accessibilityLabel="Enable notifications" />
-            } />
-            <View style={styles.divider} />
-            <SettingsRow icon="musical-note-outline" title="Alarm sound" value={soundName(alarmSound)} onPress={() => setSoundPicker('alarm')} />
-            <View style={styles.divider} />
-            <SettingsRow icon="volume-medium-outline" title="Notification sound" value={soundName(notificationSound)} onPress={() => setSoundPicker('notification')} />
+        {Platform.OS === 'web' ? (
+          <View style={styles.section}>
+            <Text style={styles.sectionLabel} accessibilityRole="header">Notifications</Text>
+            <Text style={styles.permissionText}>Task alarms and reminders are available in the mobile app.</Text>
           </View>
-          <View style={styles.permissionNote}>
-            <Ionicons name={perm?.granted ? 'checkmark-circle-outline' : 'information-circle-outline'} size={16} color={perm?.granted === false ? colors.danger : colors.inkSoft} />
-            <Text style={styles.permissionText}>{perm == null ? 'Checking notification access…' : perm.granted ? 'Notifications are allowed on this device.' : 'Allow notifications to receive task alerts.'}</Text>
-            {perm != null && !perm.granted ? (
-              <Pressable onPress={perm.canAskAgain ? allowNotifications : openSystemSettings} style={styles.permissionAction} accessibilityRole="button" accessibilityLabel={perm.canAskAgain ? 'Allow notifications' : 'Open notification settings'}>
-                <Text style={styles.permissionActionText}>{perm.canAskAgain ? 'Allow' : 'Settings'}</Text>
-              </Pressable>
-            ) : null}
+        ) : (
+          <View style={styles.section}>
+            <Text style={styles.sectionLabel} accessibilityRole="header">Notifications</Text>
+            <View style={styles.group}>
+              <SettingsRow icon="alarm-outline" title="Task alarms" subtitle="Ring when it’s time to start" trailing={
+                <Switch value={alarmsEnabled} onValueChange={toggleAlarms} trackColor={{ false: colors.line, true: colors.brandStrong }} accessibilityLabel="Enable task alarms" />
+              } />
+              <View style={styles.divider} />
+              <SettingsRow icon="notifications-outline" title="Task notifications" subtitle="Keep reminders in your notification tray" trailing={
+                <Switch value={notificationsEnabled} onValueChange={toggleNotifications} trackColor={{ false: colors.line, true: colors.brandStrong }} accessibilityLabel="Enable notifications" />
+              } />
+              <View style={styles.divider} />
+              <SettingsRow icon="musical-note-outline" title="Alarm sound" value={soundName(alarmSound)} onPress={() => setSoundPicker('alarm')} />
+              <View style={styles.divider} />
+              <SettingsRow icon="volume-medium-outline" title="Notification sound" value={soundName(notificationSound)} onPress={() => setSoundPicker('notification')} />
+            </View>
+            <View style={styles.permissionNote}>
+              <Ionicons name={perm?.granted ? 'checkmark-circle-outline' : 'information-circle-outline'} size={16} color={perm?.granted === false ? colors.danger : colors.inkSoft} />
+              <Text style={styles.permissionText}>{perm == null ? 'Checking notification access…' : perm.granted ? 'Notifications are allowed on this device.' : 'Allow notifications to receive task alerts.'}</Text>
+              {perm != null && !perm.granted ? (
+                <Pressable onPress={perm.canAskAgain ? allowNotifications : openSystemSettings} style={styles.permissionAction} accessibilityRole="button" accessibilityLabel={perm.canAskAgain ? 'Allow notifications' : 'Open notification settings'}>
+                  <Text style={styles.permissionActionText}>{perm.canAskAgain ? 'Allow' : 'Settings'}</Text>
+                </Pressable>
+              ) : null}
+            </View>
           </View>
-        </View>
+        )}
 
         <View style={styles.section}>
           <Text style={styles.sectionLabel} accessibilityRole="header">Data</Text>
           <View style={styles.group}>
-            <SettingsRow icon="refresh-outline" title="Clear default tasks" subtitle="Remove templates and the tasks they created" danger onPress={confirmClearDefaults} />
+            <SettingsRow icon="refresh-outline" title="Clear default tasks" subtitle="Keep tasks already in your plans" danger onPress={confirmClearDefaults} />
             <View style={styles.divider} />
             <SettingsRow icon="trash-outline" title="Delete current and future plans" subtitle="Past and shared tasks are kept" danger onPress={confirmResetAll} />
           </View>
